@@ -1,0 +1,60 @@
+"""Tiny end-to-end runs on CPU: train -> resume -> extract -> stage 2."""
+import json
+import os
+
+import numpy as np
+import torch
+
+from ich import extract, train_seq, train_slice
+
+
+def _args(root, meta, out, extra=()):
+    return ["--data-root", root, "--meta", meta, "--out", out, "--backbone", "resnet18", "--pretrained", "0",
+            "--img-size", "32", "--bs", "4", "--workers", "0", "--neg-ratio", "0", "--ema", "0.9", *extra]
+
+
+def test_train_resume_extract_seq(image_dir, tmp_path):
+    root, df = image_dir
+    meta = str(tmp_path / "meta.csv"); df.to_csv(meta, index=False)
+    out = str(tmp_path / "s1")
+
+    # interrupted after 1 step, then resumed to finish 2 epochs
+    train_slice.main(_args(root, meta, out, ["--epochs", "2", "--max-steps", "1"]))
+    ck = torch.load(os.path.join(out, "last.pt"), weights_only=False)
+    assert ck["global_step"] == 1
+    train_slice.main(_args(root, meta, out, ["--epochs", "2"]))
+    ck = torch.load(os.path.join(out, "last.pt"), weights_only=False)
+    assert ck["epoch"] == 2 and ck["global_step"] == 1 + 2   # 10 train slices / bs 4 = 2 steps/epoch
+    assert os.path.exists(os.path.join(out, "best.pt"))
+    logs = [json.loads(l) for l in open(os.path.join(out, "log.jsonl"))]
+    assert all(np.isfinite(l["wlogloss"]) for l in logs)
+
+    extract.main(["--data-root", root, "--meta", meta, "--ckpt", os.path.join(out, "best.pt"),
+                  "--out", out, "--workers", "0", "--bs", "3"])
+    f = extract.load_feats(os.path.join(out, "feats_val.npz"))
+    assert f["series_ids"] == ["S2"] and f["feats"]["S2"].shape[0] == 5 and f["logits"]["S2"].shape == (5, 6)
+
+
+def test_train_seq_reports(tmp_path):
+    rng = np.random.default_rng(0)
+
+    def fake(split, n_series):
+        ids, pids, stems, F_, L, Y, off = [], [], [], [], [], [], [0]
+        for i in range(n_series):
+            n = int(rng.integers(5, 9))
+            y = np.zeros((n, 6), np.int8)
+            if i % 2:
+                y[2:4, 0] = 1; y[2:4, 3] = 1
+            ids.append(f"{split}{i}"); pids.append(f"P{split}{i}")
+            stems += [f"IM{k:06d}" for k in range(n)]
+            F_.append(rng.normal(size=(n, 16)) + y[:, :1] * 2); L.append(y * 4.0 - 2 + rng.normal(size=(n, 6)))
+            Y.append(y); off.append(off[-1] + n)
+        np.savez(tmp_path / f"feats_{split}.npz", series_ids=np.array(ids), patient_ids=np.array(pids),
+                 offsets=np.array(off), stems=np.array(stems), feats=np.concatenate(F_).astype(np.float16),
+                 logits=np.concatenate(L).astype(np.float32), labels=np.concatenate(Y))
+    fake("val", 40); fake("test", 10)
+    out = tmp_path / "s2"
+    train_seq.main(["--feats-dir", str(tmp_path), "--out", str(out), "--epochs", "3", "--hidden", "16"])
+    rep = json.load(open(out / "test_report.json"))
+    assert set(rep) >= {"stage1", "stage2"} and np.isfinite(rep["stage2"]["wlogloss"])
+    assert (out / "test_predictions.csv").exists()

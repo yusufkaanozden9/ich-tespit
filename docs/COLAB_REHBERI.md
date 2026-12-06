@@ -1,0 +1,43 @@
+# Colab Rehberi
+
+## 0. Hazırlık (bir kez, ~10 dk)
+1. **Hugging Face hesabı** aç: https://huggingface.co/join
+2. **Write yetkili token** oluştur: Settings → Access Tokens → *Create new token* → tür: **Write**.
+   İsteğe bağlı ama önerilir: demo için ayrıca **Read** yetkili ikinci bir token oluştur.
+3. Colab'da herhangi bir notebook'u aç → soldaki **anahtar (Secrets)** simgesi → `HF_TOKEN` adıyla write token'ı ekle,
+   *Notebook access* anahtarını aç. (Read token'ı da `HF_READ_TOKEN` adıyla ekleyebilirsin.)
+4. Notebook'u Colab'da açmak için: `https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/<dosya>.ipynb`
+
+## 1. Ön işleme: `01_preprocess.ipynb`
+- Çalışma zamanı: **CPU** (Runtime → Change runtime type → CPU). GPU kotanı harcamaz.
+- Tüm hücreleri sırayla çalıştır. Son hücre birkaç saat sürer, ilerlemeyi şöyle yazar:
+  `[shard 00012] series 5200/21744 ... offset 24.0%`
+- **Koparsa:** notebook'u yeniden aç, tüm hücreleri tekrar çalıştır. Kaldığı yerden devam eder.
+- Bitince HF'de `<kullanıcı>/ich-rsna-256` adında **özel** bir veri reposu olur (~13 GB, ~27 parça).
+
+## 2. Aşama 1 eğitimi: `02_train_stage1.ipynb`
+- Çalışma zamanı: **T4 GPU**.
+- Veri indirme ~10-15 dk, eğitim 8 epoch × ~15-20 dk.
+- Her epoch sonunda `VAL {...}` satırı çıkar. Bakılacak sayı **`wlogloss`**: düşük olan iyi.
+  İlk epoch'larda ~0.10 civarı, sonra düşmesi beklenir.
+- **Koparsa / GPU kotası biterse:** sonra tüm hücreleri tekrar çalıştır. Veri yeniden iner, eğitim kaldığı adımdan sürer.
+- Çıktılar Drive'da: `MyDrive/ich/stage1/` (`best.pt`, `last.pt`, `log.jsonl`).
+
+## 3. Aşama 2 + test + demo: `03_stage2_eval_demo.ipynb`
+- Çalışma zamanı: **T4 GPU**. Toplam ~40 dk.
+- Test sonuç tablosu ve Grad-CAM örnekleri (`MyDrive/ich/gradcam_examples.png`) çıkar.
+- Son hücre modeli `<kullanıcı>/ich-detector` reposuna, demoyu `<kullanıcı>/ich-detector-demo` Space'ine yükler.
+  İkisi de **özel** başlar. Portföyde göstermek için Space'i HF ayarlarından *Public* yapabilirsin.
+
+## 4. Portföy için son dokunuşlar
+- `test_report.json`'daki sayıları README'deki sonuç tablosuna yaz.
+- `gradcam_examples.png`'yi repoya ekleyip README'de göster.
+- README'ye demo linkini ekle.
+
+## Sık karşılaşılan sorunlar
+| Belirti | Çözüm |
+|---|---|
+| `CUDA out of memory` | 2. notebook'ta `--bs 48` yerine `--bs 32` |
+| Eğitim çok yavaş (`img/s` < 150) | Runtime → Change runtime type'ta T4 GPU seçili mi kontrol et. |
+| `401 Unauthorized` | `HF_TOKEN` secret'ı eksik, yanlış ya da write yetkisi yok |
+| Disk doldu | Colab disk ~78 GB. Veri ~13 GB, açarken geçici olarak ~27 GB'a çıkar. Başka dosyaları sil. |

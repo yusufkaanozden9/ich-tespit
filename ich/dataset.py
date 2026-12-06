@@ -1,0 +1,110 @@
+"""Datasets for stage 1 (slice CNN) and stage 2 (series sequence model).
+
+Images on disk: <image_root>/<series_id>/<stem>.jpg, (256, 256, 3) uint8,
+channels = brain / subdural / bone windows.
+
+Stage-1 input for slice r is the 3 windows of slices r-k..r+k stacked
+(clamped at the series ends) -> (3 * (2k + 1), H, W) uint8 tensor.
+Augmentation runs on the GPU (see augment.py) because Colab has 2 CPU cores.
+"""
+from __future__ import annotations
+
+import os
+
+import cv2
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import Dataset
+
+from .config import LABELS
+
+
+def filter_available(df: pd.DataFrame, image_root: str) -> pd.DataFrame:
+    """Drop slices whose JPEG is missing (failed decode at preprocessing time)
+    and recompute rank / n_slices so neighbours stay consistent."""
+    exists = [os.path.exists(os.path.join(image_root, s, f"{t}.jpg"))
+              for s, t in zip(df["series_id"].values, df["stem"].values)]
+    df = df[np.array(exists)].copy()
+    df = df.sort_values(["series_id", "rank"]).reset_index(drop=True)
+    df["rank"] = df.groupby("series_id").cumcount()
+    df["n_slices"] = df.groupby("series_id")["rank"].transform("size")
+    return df
+
+
+class SliceDataset(Dataset):
+    def __init__(self, df: pd.DataFrame, image_root: str, context: int = 1):
+        self.df = df.reset_index(drop=True)
+        self.root = image_root
+        self.context = context
+        # stems of each series in order, to find neighbours by rank
+        self.series_stems = {sid: g["stem"].tolist()
+                             for sid, g in self.df.sort_values("rank").groupby("series_id", sort=False)}
+        self.sids = self.df["series_id"].values
+        self.ranks = self.df["rank"].values
+        self.y = self.df[LABELS].values.astype(np.float32)
+
+    def __len__(self):
+        return len(self.df)
+
+    def _load(self, sid: str, stem: str) -> np.ndarray:
+        img = cv2.imread(os.path.join(self.root, sid, f"{stem}.jpg"), cv2.IMREAD_COLOR)
+        if img is None:
+            raise FileNotFoundError(f"{sid}/{stem}")
+        return img[..., ::-1]  # BGR -> RGB = brain, subdural, bone
+
+    def __getitem__(self, i):
+        sid, r = self.sids[i], int(self.ranks[i])
+        stems = self.series_stems[sid]
+        idx = [min(max(r + d, 0), len(stems) - 1) for d in range(-self.context, self.context + 1)]
+        x = np.concatenate([self._load(sid, stems[j]) for j in idx], axis=2)  # H, W, C
+        x = torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))
+        return x, torch.from_numpy(self.y[i])
+
+
+def epoch_indices(df: pd.DataFrame, neg_ratio: float, seed: int, epoch: int) -> np.ndarray:
+    """All positive slices + `neg_ratio` x as many random negatives, shuffled.
+
+    Deterministic in (seed, epoch) so an interrupted epoch can be resumed.
+    neg_ratio <= 0 means use every slice.
+    """
+    rng = np.random.default_rng([seed, epoch])
+    anyc = df["any"].values
+    pos = np.nonzero(anyc == 1)[0]
+    neg = np.nonzero(anyc == 0)[0]
+    if neg_ratio > 0:
+        n = min(len(neg), int(round(neg_ratio * len(pos))))
+        neg = rng.choice(neg, n, replace=False)
+    idx = np.concatenate([pos, neg])
+    rng.shuffle(idx)
+    return idx
+
+
+class SeriesFeatureDataset(Dataset):
+    """Stage 2: one item per series = (features (S, D), stage-1 logits (S, 6), labels (S, 6))."""
+
+    def __init__(self, feats: dict[str, np.ndarray], logits: dict[str, np.ndarray],
+                 labels: dict[str, np.ndarray], series_ids: list[str]):
+        self.f, self.l, self.y, self.ids = feats, logits, labels, list(series_ids)
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __getitem__(self, i):
+        s = self.ids[i]
+        return (torch.from_numpy(self.f[s].astype(np.float32)),
+                torch.from_numpy(self.l[s].astype(np.float32)),
+                torch.from_numpy(self.y[s].astype(np.float32)), s)
+
+
+def pad_collate(batch):
+    """Pad variable-length series; mask is True on real slices."""
+    feats, logits, ys, ids = zip(*batch)
+    n = max(f.shape[0] for f in feats)
+    B, D = len(feats), feats[0].shape[1]
+    F = torch.zeros(B, n, D); L = torch.zeros(B, n, logits[0].shape[1])
+    Y = torch.zeros(B, n, ys[0].shape[1]); M = torch.zeros(B, n, dtype=torch.bool)
+    for b, (f, l, y) in enumerate(zip(feats, logits, ys)):
+        k = f.shape[0]
+        F[b, :k], L[b, :k], Y[b, :k], M[b, :k] = f, l, y, True
+    return F, L, Y, M, list(ids)
