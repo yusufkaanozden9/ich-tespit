@@ -29,11 +29,16 @@ import cv2
 import numpy as np
 import pandas as pd
 import requests
+import urllib3
 
 from .config import HF_SOURCE_REPO, HF_SOURCE_TAR_URL, IMG_SIZE, JPEG_QUALITY
 from .windowing import preprocess_series, to_hu
 
 SOURCE_TOTAL_BYTES = 144_339_324_775
+# Anything a dropped/garbled HTTP stream can raise. urllib3's ProtocolError
+# ("Connection broken: IncompleteRead") is not an OSError, so list it explicitly.
+STREAM_ERRORS = (requests.RequestException, urllib3.exceptions.HTTPError, tarfile.ReadError,
+                 ConnectionError, OSError, EOFError)
 TOTAL_SERIES = 21_744
 
 
@@ -267,6 +272,7 @@ def main(argv=None):
     if args.out_dir and os.path.abspath(args.out_dir) == os.path.abspath(args.work_dir):
         p.error("--out-dir must differ from --work-dir")
     os.makedirs(args.work_dir, exist_ok=True)
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # keep the Colab log readable
 
     if args.rescale_csv is None:
         from huggingface_hub import hf_hub_download
@@ -288,7 +294,7 @@ def main(argv=None):
             run_once(args, st, rescale)
             if args.limit_series:
                 break
-        except (requests.RequestException, tarfile.ReadError, ConnectionError, OSError, EOFError) as e:
+        except STREAM_ERRORS as e:
             retries += 1
             if retries > args.max_retries:
                 raise

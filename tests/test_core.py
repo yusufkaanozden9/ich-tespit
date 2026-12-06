@@ -159,3 +159,33 @@ def test_weighted_bce_mask():
     y[0, 1] = 1; lg[0, 1] = -100   # padded position with a huge loss: must be ignored
     mask = torch.tensor([[1.0, 0.0]])
     assert math.isclose(weighted_bce(lg, y, w, mask).item(), math.log(2), rel_tol=1e-5)
+
+
+def test_preprocess_recovers_from_broken_connection(source_tar, tmp_path, monkeypatch):
+    """A mid-stream urllib3 ProtocolError must trigger a resume, not a crash."""
+    import urllib3
+    src, rc, _ = source_tar
+    real_open = preprocess.open_stream
+    calls = {"n": 0}
+
+    class Breaking:
+        def __init__(self, f, limit):
+            self.f, self.left = f, limit
+        def read(self, n=-1):
+            if self.left <= 0:
+                raise urllib3.exceptions.ProtocolError("Connection broken: IncompleteRead")
+            n = self.left if n is None or n < 0 else min(n, self.left)
+            b = self.f.read(n); self.left -= len(b); return b
+
+    def flaky_open(source, offset):
+        calls["n"] += 1
+        f = real_open(source, offset)
+        return Breaking(f, 60_000) if calls["n"] == 1 else f
+
+    monkeypatch.setattr(preprocess, "open_stream", flaky_open)
+    monkeypatch.setattr(preprocess.time, "sleep", lambda s: None)
+    _run(src, rc, tmp_path, ["--shard-mb", "0"])
+    st = preprocess.load_state(str(tmp_path / "state.json"))
+    assert calls["n"] >= 2 and st.done and st.n_slices == 18
+    got = _shard_contents(tmp_path / "out")
+    assert {k: len(v) for k, v in got.items()} == {"ID_se0": 5, "ID_se1": 6, "ID_se2": 7}
