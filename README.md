@@ -55,9 +55,9 @@ _Filled in from `test_report.json` after training (notebook 3)._
 
 | Notebook | Runtime | What it does |
 |---|---|---|
-| `notebooks/01_preprocess.ipynb` | CPU | stream + preprocess + upload shards to your private HF dataset (once, a few hours) |
-| `notebooks/02_train_stage1.ipynb` | T4 GPU | train the slice CNN (resumable) |
-| `notebooks/03_stage2_eval_demo.ipynb` | T4 GPU | features → BiGRU → test report → Grad-CAM → model + Gradio Space |
+| `01_preprocess` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/01_preprocess.ipynb) | CPU | stream + preprocess + upload shards to your private HF dataset (once, a few hours) |
+| `02_train_stage1` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/02_train_stage1.ipynb) | T4 GPU | train the slice CNN (resumable) |
+| `03_stage2_eval_demo` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/03_stage2_eval_demo.ipynb) | T4 GPU | features → BiGRU → test report → Grad-CAM → model + Gradio Space |
 
 You need a Hugging Face account and a write token stored in Colab Secrets as `HF_TOKEN`.
 A step-by-step guide in Turkish is in [`docs/COLAB_REHBERI.md`](docs/COLAB_REHBERI.md).

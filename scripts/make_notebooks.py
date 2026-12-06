@@ -47,7 +47,7 @@ nb1 = [
 her seriyi sıralar → Hounsfield'e çevirir → kafayı kırpar → 3 pencere (beyin / subdural / kemik) → 256 px JPEG.
 Çıkan ~512 MB'lık parçalar senin **özel** HF veri repona yüklenir (`<kullanıcı>/ich-rsna-256`).
 
-* Çalışma zamanı: **CPU yeterli** (GPU kotanı harcama). Süre: birkaç saat.
+* Her şey Colab'da çalışır, senin bilgisayarın kullanılmaz. Bu adım GPU istemez: Colab'da *Runtime → Change runtime type → CPU* seçersen GPU kotan eğitime kalır (GPU seçili olsa da çalışır). Süre: birkaç saat.
 * Bağlantı koparsa: tüm hücreleri tekrar çalıştır. İlerleme Drive'daki `state.json`'da; kaldığı yerden devam eder.
 * Gerekli: Hugging Face hesabı + **write** yetkili token, Colab Secrets'a `HF_TOKEN` adıyla.
 """),

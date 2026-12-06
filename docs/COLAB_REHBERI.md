@@ -1,15 +1,20 @@
 # Colab Rehberi
 
+Her adım Google Colab'da çalışır. Senin bilgisayarında hiçbir şey çalıştırman gerekmez, sadece tarayıcı yeter.
+
 ## 0. Hazırlık (bir kez, ~10 dk)
 1. **Hugging Face hesabı** aç: https://huggingface.co/join
 2. **Write yetkili token** oluştur: Settings → Access Tokens → *Create new token* → tür: **Write**.
    İsteğe bağlı ama önerilir: demo için ayrıca **Read** yetkili ikinci bir token oluştur.
 3. Colab'da herhangi bir notebook'u aç → soldaki **anahtar (Secrets)** simgesi → `HF_TOKEN` adıyla write token'ı ekle,
    *Notebook access* anahtarını aç. (Read token'ı da `HF_READ_TOKEN` adıyla ekleyebilirsin.)
-4. Notebook'u Colab'da açmak için: `https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/<dosya>.ipynb`
+4. Notebook'ları açmak için linke tıklaman yeter:
+   - [01_preprocess](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/01_preprocess.ipynb)
+   - [02_train_stage1](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/02_train_stage1.ipynb)
+   - [03_stage2_eval_demo](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/03_stage2_eval_demo.ipynb)
 
 ## 1. Ön işleme: `01_preprocess.ipynb`
-- Çalışma zamanı: **CPU** (Runtime → Change runtime type → CPU). GPU kotanı harcamaz.
+- Çalışma zamanı: Colab'ın **CPU** makinesi (Runtime → Change runtime type → CPU). Bu adım GPU istemez, böylece GPU kotan eğitime kalır.
 - Tüm hücreleri sırayla çalıştır. Son hücre birkaç saat sürer, ilerlemeyi şöyle yazar:
   `[shard 00012] series 5200/21744 ... offset 24.0%`
 - **Koparsa:** notebook'u yeniden aç, tüm hücreleri tekrar çalıştır. Kaldığı yerden devam eder.
