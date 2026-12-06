@@ -14,9 +14,9 @@ Built end-to-end for **free Google Colab** (T4 GPU, ~78 GB disk, sessions that d
 ```
 images.tar (144 GB, 16-bit PNG, HF)          streamed over HTTP, never stored
         │  sort slices · raw → Hounsfield units · head crop (one box per scan)
-        │  3 CT windows: brain (40/80) · subdural (80/200) · bone (600/2800) · 256 px JPEG
+        │  3 CT windows: brain (40/80) · subdural (80/200) · bone (600/2800) · 384 px JPEG
         ▼
-~13 GB of shards in a private HF dataset     resumable via byte offsets after a disconnect
+~29 GB of shards in a private HF dataset     resumable via byte offsets after a disconnect
         │
         ▼
 Stage 1 — 2.5D slice CNN                     EfficientNetV2-S, 9-channel input =
@@ -36,6 +36,7 @@ per-slice probabilities · scan-level result · Grad-CAM heatmaps · Gradio demo
 | **Hounsfield units + 3 windows** | CT intensities are physical. Radiologists read with several windows, and blood shows best in the brain/subdural windows, fractures in the bone window. |
 | **One crop box per scan** | Neighbouring slices stay pixel-aligned, so they can be stacked as channels. |
 | **Balanced epochs** (all positives + 1.5× random negatives) | 86% of slices are negative. Sampling negatives freshly each epoch speeds training without discarding data. |
+| **384 px after a head crop** | The head covers ~400-420 px of the 512 px scan, so 384 px is close to native. It keeps thin subdural and small subarachnoid bleeds visible, at ~45% of the compute and storage of 512 px. |
 | **GPU augmentation** | Colab has 2 CPU cores, so flips, rotations and scaling run on the GPU as one batched affine transform. |
 | **Metric-weighted loss** | Matches the competition's weighted log loss ("any" weighted ×2). |
 | **Everything resumable** | Preprocessing resumes from a byte offset (HTTP Range). Training checkpoints model, optimizer, EMA, scaler and position inside the epoch every 15 min. |

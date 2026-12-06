@@ -1,6 +1,6 @@
 """Datasets for stage 1 (slice CNN) and stage 2 (series sequence model).
 
-Images on disk: <image_root>/<series_id>/<stem>.jpg, (256, 256, 3) uint8,
+Images on disk: <image_root>/<series_id>/<stem>.jpg, (384, 384, 3) uint8,
 channels = brain / subdural / bone windows.
 
 Stage-1 input for slice r is the 3 windows of slices r-k..r+k stacked

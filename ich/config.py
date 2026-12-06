@@ -11,7 +11,7 @@ LABEL_WEIGHTS = [2.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 # (center, width) in Hounsfield units: brain, subdural, bone.
 WINDOWS = [(40, 80), (80, 200), (600, 2800)]
 
-IMG_SIZE = 256          # stored resolution
+IMG_SIZE = 384          # stored resolution (head crop is ~400-420 px of 512, so close to native)
 JPEG_QUALITY = 90
 
 # Patient-level split by hash bucket (0-99).

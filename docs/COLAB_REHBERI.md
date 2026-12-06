@@ -18,11 +18,11 @@ Her adım Google Colab'da çalışır. Senin bilgisayarında hiçbir şey çalı
 - Tüm hücreleri sırayla çalıştır. Son hücre birkaç saat sürer, ilerlemeyi şöyle yazar:
   `[shard 00012] series 5200/21744 ... offset 24.0%`
 - **Koparsa:** notebook'u yeniden aç, tüm hücreleri tekrar çalıştır. Kaldığı yerden devam eder.
-- Bitince HF'de `<kullanıcı>/ich-rsna-256` adında **özel** bir veri reposu olur (~13 GB, ~27 parça).
+- Bitince HF'de `<kullanıcı>/ich-rsna-384` adında **özel** bir veri reposu olur (~29 GB, ~60 parça).
 
 ## 2. Aşama 1 eğitimi: `02_train_stage1.ipynb`
 - Çalışma zamanı: **T4 GPU**.
-- Veri indirme ~10-15 dk, eğitim 8 epoch × ~15-20 dk.
+- Veri indirme ~15-25 dk, eğitim 8 epoch × ~30 dk (toplam ~4 saat; ücretsiz kota yetmezse ertesi gün kaldığı yerden devam eder).
 - Her epoch sonunda `VAL {...}` satırı çıkar. Bakılacak sayı **`wlogloss`**: düşük olan iyi.
   İlk epoch'larda ~0.10 civarı, sonra düşmesi beklenir.
 - **Koparsa / GPU kotası biterse:** sonra tüm hücreleri tekrar çalıştır. Veri yeniden iner, eğitim kaldığı adımdan sürer.
@@ -42,7 +42,7 @@ Her adım Google Colab'da çalışır. Senin bilgisayarında hiçbir şey çalı
 ## Sık karşılaşılan sorunlar
 | Belirti | Çözüm |
 |---|---|
-| `CUDA out of memory` | 2. notebook'ta `--bs 48` yerine `--bs 32` |
-| Eğitim çok yavaş (`img/s` < 150) | Runtime → Change runtime type'ta T4 GPU seçili mi kontrol et. |
+| `CUDA out of memory` | 2. notebook'ta `--bs 32` yerine `--bs 24` |
+| Eğitim çok yavaş (`img/s` < 60) | Runtime → Change runtime type'ta T4 GPU seçili mi kontrol et. |
 | `401 Unauthorized` | `HF_TOKEN` secret'ı eksik, yanlış ya da write yetkisi yok |
-| Disk doldu | Colab disk ~78 GB. Veri ~13 GB, açarken geçici olarak ~27 GB'a çıkar. Başka dosyaları sil. |
+| Disk doldu | Colab disk ~78 GB. Veri ~29 GB (parçalar açıldıkça silinir). Başka dosyaları sil. |

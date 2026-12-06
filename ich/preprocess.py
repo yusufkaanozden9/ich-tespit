@@ -11,7 +11,7 @@ Designed for Colab, where the disk cannot hold the source and sessions die:
 
 Usage:
     python -m ich.preprocess --state /content/drive/MyDrive/ich/state.json \
-        --hf-repo <user>/ich-rsna-256 --workers 4
+        --hf-repo <user>/ich-rsna-384 --workers 4
 """
 from __future__ import annotations
 
@@ -45,6 +45,7 @@ class State:
     n_series: int = 0
     n_slices: int = 0
     done: bool = False
+    img_size: int = 0
 
 
 def load_state(path: str) -> State:
@@ -277,6 +278,10 @@ def main(argv=None):
         HfApi().create_repo(args.hf_repo, repo_type="dataset", private=True, exist_ok=True)
 
     st = load_state(args.state)
+    if st.img_size and st.img_size != IMG_SIZE:
+        raise SystemExit(f"state file was written at {st.img_size}px but IMG_SIZE is {IMG_SIZE}; "
+                         "use a new --state file and a new --hf-repo")
+    st.img_size = IMG_SIZE
     retries = 0
     while not st.done:
         try:

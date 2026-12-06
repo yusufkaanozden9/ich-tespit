@@ -28,14 +28,14 @@ else:
 os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN')   # Colab > anahtar simgesi > Secrets > HF_TOKEN (write yetkili)
 from huggingface_hub import whoami
 HF_USER = whoami()['name']
-HF_DATA_REPO = f'{{HF_USER}}/ich-rsna-256'
+HF_DATA_REPO = f'{{HF_USER}}/ich-rsna-384'
 DRIVE_DIR = '/content/drive/MyDrive/ich'
 os.makedirs(DRIVE_DIR, exist_ok=True)
 print('HF kullanıcı:', HF_USER, '| veri reposu:', HF_DATA_REPO)
 """)
 
 FETCH = code("""
-# İşlenmiş veriyi HF'den indir ve aç (~13 GB, ~10-15 dk). Her yeni oturumda gerekir.
+# İşlenmiş veriyi HF'den indir ve aç (~29 GB, ~15-25 dk). Her yeni oturumda gerekir.
 !python -m ich.data_tools fetch --hf-repo {HF_DATA_REPO} --dest /content/data
 """)
 
@@ -44,8 +44,8 @@ nb1 = [
 # 1 · Ön işleme (bir kez)
 
 144 GB'lık kaynak tar'ı (HF: `ianpan/rsna-intracranial-hemorrhage-16bit-png`) **indirmeden akış halinde** okur:
-her seriyi sıralar → Hounsfield'e çevirir → kafayı kırpar → 3 pencere (beyin / subdural / kemik) → 256 px JPEG.
-Çıkan ~512 MB'lık parçalar senin **özel** HF veri repona yüklenir (`<kullanıcı>/ich-rsna-256`).
+her seriyi sıralar → Hounsfield'e çevirir → kafayı kırpar → 3 pencere (beyin / subdural / kemik) → 384 px JPEG (kafa kırpıldığı için orijinale çok yakın).
+Çıkan ~512 MB'lık parçalar senin **özel** HF veri repona yüklenir (`<kullanıcı>/ich-rsna-384`).
 
 * Her şey Colab'da çalışır, senin bilgisayarın kullanılmaz. Bu adım GPU istemez: Colab'da *Runtime → Change runtime type → CPU* seçersen GPU kotan eğitime kalır (GPU seçili olsa da çalışır). Süre: birkaç saat.
 * Bağlantı koparsa: tüm hücreleri tekrar çalıştır. İlerleme Drive'daki `state.json`'da; kaldığı yerden devam eder.
@@ -58,7 +58,7 @@ her seriyi sıralar → Hounsfield'e çevirir → kafayı kırpar → 3 pencere 
 """),
     code("""
 # Asıl iş. Kopma olursa bu hücreyi tekrar çalıştır.
-!python -m ich.preprocess --state {DRIVE_DIR}/preprocess_state.json --hf-repo {HF_DATA_REPO} --workers 4
+!python -m ich.preprocess --state {DRIVE_DIR}/preprocess_state_384.json --hf-repo {HF_DATA_REPO} --workers 4
 """),
 ]
 
@@ -77,7 +77,7 @@ Her kesit, alt ve üst komşusuyla birlikte 9 kanal olarak (3 kesit × 3 pencere
     FETCH,
     code("""
 !python -m ich.train_slice --data-root /content/data/images --meta /content/data/metadata.csv \\
-    --out {DRIVE_DIR}/stage1 --epochs 8 --bs 48 --workers 2
+    --out {DRIVE_DIR}/stage1 --epochs 8 --bs 32 --workers 2
 """),
     code("""
 import pandas as pd, matplotlib.pyplot as plt

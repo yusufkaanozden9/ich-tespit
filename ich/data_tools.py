@@ -1,9 +1,9 @@
 """Small data commands.
 
-  python -m ich.data_tools make-meta --out metadata.csv [--hf-repo user/ich-rsna-256]
+  python -m ich.data_tools make-meta --out metadata.csv [--hf-repo user/ich-rsna-384]
       build slice metadata (labels, order, patient split); optionally upload it.
 
-  python -m ich.data_tools fetch --hf-repo user/ich-rsna-256 --dest /content/data
+  python -m ich.data_tools fetch --hf-repo user/ich-rsna-384 --dest /content/data
       download shards + metadata from your HF repo and unpack to <dest>/images.
 """
 from __future__ import annotations
