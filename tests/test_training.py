@@ -74,8 +74,14 @@ def test_train_seq_reports(tmp_path):
 def test_train_seq_eval_only_reuses_checkpoint(tmp_path):
     test_train_seq_reports(tmp_path)
     out2 = tmp_path / "s2_eval"
+    meta = pd.DataFrame({"split": ["train"] * 10 + ["val"] * 2, **{l: [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1]
+                                                                   for l in ["any", "intraventricular"]},
+                         **{l: 0 for l in ["epidural", "intraparenchymal", "subarachnoid", "subdural"]}})
+    meta.to_csv(tmp_path / "meta.csv", index=False)
     train_seq.main(["--feats-dir", str(tmp_path), "--out", str(out2), "--n-boot", "0",
-                    "--eval-only", str(tmp_path / "s2" / "seq_best.pt")])
+                    "--eval-only", str(tmp_path / "s2" / "seq_best.pt"), "--meta", str(tmp_path / "meta.csv")])
     a = json.load(open(tmp_path / "s2" / "test_report.json"))["stage2"]["wlogloss"]
     b = json.load(open(out2 / "test_report.json"))["stage2"]["wlogloss"]
     assert a == pytest.approx(b, rel=1e-5) and not (out2 / "seq_best.pt").exists()
+    rep = json.load(open(out2 / "test_report.json"))
+    assert "stage1_prior_shift" in rep and (out2 / "reliability_test.png").exists()

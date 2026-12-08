@@ -24,6 +24,7 @@ if not os.path.exists('/content/ich-tespit'):
 else:
     subprocess.run(['git', '-C', '/content/ich-tespit', 'pull'], check=True)
 %cd /content/ich-tespit
+print('kod sürümü:', subprocess.run(['git', 'log', '-1', '--format=%h %s'], capture_output=True, text=True).stdout)
 %pip install -q -r requirements.txt
 os.environ['HF_TOKEN'] = userdata.get('HF_TOKEN')   # Colab > anahtar simgesi > Secrets > HF_TOKEN (write yetkili)
 from huggingface_hub import whoami
@@ -120,12 +121,18 @@ else:
 EXTRA = f'--eval-only {STAGE2_DIR}/seq_best.pt' if REUSE_STAGE2 and os.path.exists(f'{STAGE2_DIR}/seq_best.pt') else ''
 print('mod:', 'sadece değerlendirme' if EXTRA else 'aşama 2 eğitimi')
 !python -m ich.train_seq --feats-dir {STAGE1_DIR} --out {STAGE2_DIR} --meta /content/data/metadata.csv {EXTRA}
+eksik = [f for f in ('thresholds.json', 'calibration.json', 'reliability_test.png', 'test_report.json')
+         if not os.path.exists(f'{STAGE2_DIR}/{f}')]
+assert not eksik, f'train_seq bitmedi, eksik: {eksik}. Yukarıdaki çıktıda hatayı ara (Traceback).'
+print('tamam: eşikler, kalibrasyon ve yeni test raporu yazıldı')
 """),
     code("""
 # Rapor: tip başına metrikler (F1 çalışma noktası), güven aralıkları, karışıklık tablosu, kalibrasyon
 import json, pandas as pd
 from IPython.display import Image, display
 rep = json.load(open(f'{STAGE2_DIR}/test_report.json'))
+assert 'multilabel' in rep['stage2'], ('test_report.json eski formatta: train_seq hücresi bu oturumda başarıyla '
+                                       'çalışmadı. O hücrenin çıktısına bak.')
 rows = []
 for stage in ('stage1', 'stage2'):
     r = rep[stage]
