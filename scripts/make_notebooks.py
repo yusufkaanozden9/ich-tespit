@@ -124,13 +124,15 @@ for k, (_, r) in enumerate(top.iterrows()):
     stems = meta[meta.series_id == r.series_id].sort_values('rank').stem.tolist()
     imgs = [cv2.imread(f'/content/data/images/{r.series_id}/{s}.jpg')[..., ::-1] for s in stems]
     i = stems.index(r.stem)
-    x = stack_context(imgs, pred.context)[i]
+    x = stack_context(imgs, pred.context)[i]   # imgs already flipped like SliceDataset
     true = [l for l in LABELS[1:] if r[l] == 1]
     cls = 1 + int(np.argmax([r[f'p2_{l}'] for l in LABELS[1:]]))
     cam = pred.gradcam(x, cls)
-    axes[0, k].imshow(imgs[i][..., 0], cmap='gray'); axes[0, k].set_title('true: ' + ', '.join(true), fontsize=8)
-    axes[1, k].imshow(imgs[i][..., 0], cmap='gray'); axes[1, k].imshow(cam, cmap='jet', alpha=0.4)
-    axes[1, k].set_title(f'pred: {LABELS[cls]} {r[f"p2_{LABELS[cls]}"]:.2f}', fontsize=8)
+    brain = imgs[i][..., 2]   # model order is (bone, subdural, brain) after the flip above
+    predl = [f'{l} {r[f"p2_{l}"]:.2f}' for l in LABELS[1:] if r[f'p2_{l}'] >= 0.5]
+    axes[0, k].imshow(brain, cmap='gray'); axes[0, k].set_title('true: ' + ', '.join(true), fontsize=8)
+    axes[1, k].imshow(brain, cmap='gray'); axes[1, k].imshow(cam, cmap='jet', alpha=0.4)
+    axes[1, k].set_title('pred≥0.5: ' + ', '.join(predl) + f'\nCAM: {LABELS[cls]}', fontsize=8)
 for a in axes.flat: a.axis('off')
 plt.tight_layout(); plt.savefig(f'{DRIVE_DIR}/gradcam_examples.png', dpi=120); plt.show()
 """),

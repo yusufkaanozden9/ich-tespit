@@ -1,174 +1,207 @@
-# Geliştirme planı: çok etiketli karar, kalibrasyon, doğrulanmış Grad-CAM, dış test
+# Geliştirme planı (revize): çok etiketli karar, epidural zayıflığı, aşırı öğrenme, doğrulanmış Grad-CAM
 
-Tarih: 2026-12-08. Bu planı başka bir oturum (Fable) uygulayacak. Kullanıcı eğitimi Colab'da kendisi çalıştıracak.
+Tarih: 2026-12-08. Bu planı başka bir oturum (Fable) uygulayacak. Kullanıcı Colab'da eğitimi kendisi çalıştıracak.
+Revizyonun dayanağı ilk tam eğitimin gerçek çıktıları: `stage1/log.jsonl`, `stage2/test_report.json`,
+`stage2/test_predictions.csv` (111.156 test kesiti, 3.201 seri) ve `gradcam_examples.png`.
 
-## 0. Çıkış noktası: elimizde ne var, eksik ne?
+## 0. İlk eğitimde neler çıktı (ölçülmüş)
 
-Bu planın tetikleyicisi bir görsel. Görsel başka bir çalışmaya ait (ESR AI Blog, "Evaluation of techniques to improve a deep learning
-algorithm for the automatic detection of intracranial haemorrhage…"). Orada modelin her BT görüntüsü için yalnızca tek bir
-sınıf ve `1.00` olasılık bastığı görülüyor. Gerçek etiketler ise 2-3 kanama tipi içeriyor. Bizim modelin bu sorunlardan
-hangilerini taşıdığına bakalım:
+**Test özeti:**
 
-| Görseldeki sorun | Bizim kodda durum |
-|---|---|
-| Tek sınıf tahmini (softmax/argmax) | **Model zaten çok etiketli.** `SliceModel` 6 sigmoid çıkış veriyor, loss `weighted_bce`. **Ama karar katmanı yok.** Eşik yok, "hangi kanamalar var?" listesi çıkmıyor. `app/app.py:82` Grad-CAM'i yalnızca `argmax` alt tip için çiziyor. Yani arayüz görseldeki hatayı tekrarlıyor. |
-| %100 güven / kalibrasyon | **Ölçülmüyor.** Üstelik aşama 1 dengeli epoch'larla eğitiliyor (tüm pozitifler + 1.5× negatif, pozitif oranı ~%40). Gerçek oran ~%14. Bu **önsel kayması (prior shift)** yüzünden aşama-1 olasılıkları sistematik olarak fazla yüksek çıkacak. Aşama 2 doğal dağılımda eğitildiği için bunu kısmen düzeltir, ama ölçülmeden bilinemez. |
-| Grad-CAM gerçekten kanamaya mı bakıyor? | **Doğrulanmıyor.** Haritalar yalnızca gösteriliyor. Kafatası kenarına ya da artefakta bakıp bakmadığını gösteren bir kontrol yok. |
-| Yalnızca 6 örnekle değerlendirme | Test raporu sadece AUC ve wlogloss içeriyor. Eşikli metrik (F1, duyarlılık), güven aralığı ve dış veri seti yok. |
+| | wlogloss | AUC any | EDH | IPH | IVH | SAH | SDH | seri AUC any |
+|---|---|---|---|---|---|---|---|---|
+| Aşama 1 | 0.0738 | 0.983 | 0.970 | 0.990 | 0.996 | 0.974 | 0.974 | 0.9825 |
+| Aşama 1+2 | **0.0595** | 0.986 | 0.973 | 0.991 | 0.996 | 0.979 | 0.979 | 0.9825 |
 
-Hedef: portföyde "model çok etiketli, kalibre, açıklamaları nicel olarak doğrulanmış ve başka hastanenin verisinde test edilmiş"
-diyebilmek.
+Bulgular (test_predictions.csv analizinden):
+
+1. **Kanal sırası hatası — düzeltildi.**
+   - Sorun: `preprocess.py` (beyin, subdural, kemik) sırasındaki diziyi BGR'ymiş gibi kaydediyor. `SliceDataset` okurken kanalları
+     ters çeviriyor. Sonuçta model **(kemik, subdural, beyin)** sırasıyla eğitildi. DICOM'dan çalışan `Predictor` ise
+     (beyin, subdural, kemik) veriyordu, yani demo modele ters kanallarla giriş yapıyordu.
+   - Düzeltme: `Predictor.model_inputs()` eklendi ve `test_dicom_path_matches_training_channel_order` testi yazıldı.
+     Model eğitildiği sırayla çalışmaya devam ediyor, yeniden eğitim gerekmiyor.
+   - Notebook 03 figürü de kemik penceresini "beyin" diye gösteriyordu, o da düzeltildi.
+   - **HF Space'e `ich/` klasörü yeniden yüklenmeli.** Bunu notebook 03'ün son hücreleri yapıyor.
+2. **Görseldeki "tek sınıf, 1.00" model hatası değil, figür kodunun hatasıydı.**
+   - Başlık sadece `argmax` alt tipini yazıyordu.
+   - Örnekler `p2_any`'ye göre en emin 6 kesitten seçilmişti, yani seçim yanlılığı vardı.
+   - Model 6 sigmoid çıkışlı ve çok etiketli.
+3. **Yine de çok etiketli eksik sayım var.**
+   - Kanamalı kesitlerde gerçek ortalama alt tip sayısı 1.37. Model 0.5 eşiğinde ortalama 1.08 alt tip tahmin ediyor.
+   - ≥2 alt tipli 4.286 test kesitinde tüm alt tipleri bulma oranı sadece **%47**.
+   - En iyi F1 eşikleri (aşama 2): EDH 0.14, IPH 0.30, IVH 0.38, SAH 0.38, SDH 0.44, any 0.46. 0.5 sabit eşiği alt tipler için
+     fazla yüksek. → **T1 birinci öncelik.**
+4. **Kalibrasyon:**
+   - Aşama 1 `any`'yi abartıyor: ortalama tahmin 0.173, gerçek oran 0.135, ECE 0.038. Bu, dengeli epoch kaynaklı önsel
+     kaymasının ta kendisi.
+   - Aşama 2 ise neredeyse kalibre: ECE `any` 0.0055, alt tipler ≤0.004.
+   - → T3 küçüldü: kalibrasyonu ölçüp raporlamak yeterli. Platt opsiyonel, sadece holdout'ta iyileştirirse.
+5. **En zayıf nokta epidural (EDH).**
+   - Kesit AP 0.27, seri AP 0.34. 0.5 eşiğinde recall %13.
+   - EDH kesitlerinde modelin ortalama `p_subdural` değeri 0.47. Model epiduralı **subdural ile karıştırıyor** (ikisi de
+     kafatasına bitişik kanama).
+   - Testte sadece 56 EDH serisi var, güven aralığı geniş olacak.
+6. **Aşama 1 aşırı öğreniyor.**
+   - Val wlogloss en iyi değerine epoch 2'de ulaşıyor (0.0802). Epoch 7'de 0.0974'e çıkıyor.
+   - EDH val AUC 0.956'dan 0.893'e düşüyor.
+   - `best.pt` epoch 2 (EMA). 8 epoch'un 5'i boşa gitti.
+   - Sebep: dengeli örneklemede pozitifler her epoch tekrar görülüyor ve LR uzun süre yüksek kalıyor. → **T6 artık zorunlu.**
+7. Aşama 2 kesit loss'unu belirgin düşürüyor (0.0738 → 0.0595), ama **seri düzeyi `any` AUC'yi artırmıyor** (0.9825 = 0.9825).
+   Hiyerarşi çelişkisi (alt tip > any + 0.05) aşama 1'de %0.45, aşama 2'de %1.8. → T5.
+8. Grad-CAM örneklerinde 3. ve 5. örneğin haritası frontal kafatası/saçlı deri bölgesinde yoğunlaşıyor. Görüntü yanlış
+   pencereyle çizildiği için gözle hüküm verilemiyor. Nicel kontrol (T4) şart.
 
 ## Değişmez kurallar (uygulayan oturum için)
 
-- **Aşama-1 eğitimi şu an Colab'da çalışıyor olabilir.** `ich/train_slice.py` varsayılanlarına, `SliceModel` state_dict
-  anahtarlarına ve `last.pt` biçimine dokunma. Dokunursan kaldığı yerden devam etme bozulur. T6 yeni bayraklar ekler ama
-  varsayılan davranış birebir aynı kalmalı.
-- **Test seti bir kez kullanılır.** Eşikler, kalibrasyon ve model seçimi yalnızca aşama-2 holdout'unda (val kovası 82-84) yapılır.
-  Test sadece son raporda kullanılır.
-- Kullanıcının yerel makinesinde eğitim veya veri işleme çalışmaz. Yerelde yalnızca `pytest -q` çalışır (CPU'da, sentetik veriyle,
-  saniyeler içinde). Her yeni modülün sentetik bir testi olmalı.
-- Notebook'lar `scripts/make_notebooks.py` ile üretilir. `.ipynb` dosyasını elle düzenleme, üreteci değiştirip yeniden üret.
-- Commit'ler `main`'e push edilir (kullanıcı onaylı akış). `docs/COLAB_REHBERI.md` Türkçe tutulur, README İngilizce.
+- `best.pt` ve `seq_best.pt` mevcut haliyle yüklenebilir kalmalı:
+  - state_dict anahtarları değişmemeli;
+  - yeni ckpt alanları opsiyonel olmalı;
+  - eski ckpt'de yoksa varsayılan, mevcut davranış olmalı.
+- Kanal sırası: modele giriş her zaman `SliceDataset` sırası, yani (kemik, subdural, beyin) × 3 kesit. Yeni kod DICOM/görüntü
+  yolundan giriş üretiyorsa `Predictor.model_inputs()` kullanmalı.
+- **Test seti bir kez kullanılır.** Eşik, kalibrasyon ve model seçimi aşama-2 holdout'unda (val kovası 82-84) yapılır.
+  Aşama-1 model seçimi val'de yapılır. İlk test raporu zaten görüldü. Yeni denemeler de val/holdout ile seçilmeli, teste
+  bakılarak ayar yapılmamalı.
+- Kullanıcının yerel makinesinde eğitim veya veri işleme çalışmaz. Yerelde yalnızca `pytest -q` çalışır (CPU'da, sentetik veriyle).
+  Her yeni modülün testi olmalı. Şu an 21 test var ve hepsi geçiyor.
+- Notebook'lar `scripts/make_notebooks.py` ile üretilir. `.ipynb` dosyasını elle düzenleme.
+- Commit'ler `main`'e push edilir. `docs/COLAB_REHBERI.md` Türkçe tutulur, README İngilizce.
 
-## Görevler
+## Görevler (öncelik sırasıyla)
 
-Öncelik sırasına göre. T1-T4 ve T7 yeniden eğitim gerektirmez: aşama 1 bitince notebook 03'te çalışırlar.
+### T1. Çok etiketli karar katmanı — `ich/decision.py` (yeni) · yeniden eğitim yok
 
-### T1. Çok etiketli karar katmanı: sınıf başına eşik — `ich/decision.py` (yeni)
+- `tune_thresholds(y, p, mode)`: sınıf başına eşik taraması (0.01-0.99), holdout'ta yapılır.
+  - `f1`: F1'i en yükseğe çıkaran eşik.
+  - `sens`: `any` için duyarlılık ≥ 0.95, alt tipler için ≥ 0.80 sağlayan en yüksek eşik.
+  - İki çalışma noktası da `thresholds.json` içine yazılır.
+- Hiyerarşi kuralı: `any` kararı için `max(p_any, max p_alt)` kullanılır. Ham olasılıklar değişmez. Çelişki oranı raporlanır.
+- Seri düzeyi: `p_seri = max_kesit p`. Seri eşikleri ayrıca ayarlanır (`series` anahtarı).
+- `train_seq.py` sonunda holdout'ta eşikler ayarlanır ve dosya `seq_best.pt` yanına yazılır. `Predictor` dosya varsa okur.
+- Kabul ölçütü: test raporunda tahmin edilen etiket sayısı gerçeğe yaklaşmalı (1.08 → ~1.3). ≥2 alt tipli kesitlerde tüm alt
+  tipleri bulma oranı %47'nin belirgin üstüne çıkmalı.
 
-- `tune_thresholds(y, p, mode)` her sınıf için ayrı eşik seçer. Holdout'ta 0.01-0.99 arası taranır.
-  - `mode="f1"`: F1'i en yükseğe çıkaran eşik.
-  - `mode="sens"`: `any` için hedef duyarlılık (varsayılan 0.95). Bu, klinik tarama çalışma noktasıdır.
-  - Sonuçta iki çalışma noktası da `thresholds.json` içine yazılır.
-- Hiyerarşi tutarlılığı: bir alt tip pozitifse `any` de pozitif olmalı. Bunun için karar anında
-  `p_any_eff = max(p_any, max(p_alt))` kullanılır, olasılıklar değiştirilmez. Kaç örnekte çeliştiği raporlanır.
-- **Seri düzeyi karar:** `p_seri[c] = max_kesit p[c]`. Seri düzeyi için eşikler ayrıca ayarlanır (`series` anahtarı). Kesit ve seri
-  eşikleri farklıdır.
-- `train_seq.py` sonunda holdout tahminleriyle eşikleri ayarla ve `thresholds.json` dosyasını `seq_best.pt` yanına yaz.
-  `Predictor` dosyayı varsa okusun.
-
-### T2. Çok etiketli metrikler + güven aralığı — `ich/metrics.py`
+### T2. Çok etiketli metrikler + güven aralığı — `ich/metrics.py` · yeniden eğitim yok
 
 `multilabel_report(y, p, thr)` şunları üretsin:
-- Sınıf başına precision, recall (duyarlılık), specificity, F1 ve **AP (PR-AUC)**. Epidural gibi nadir sınıflarda AUC yanıltıcı olur,
-  AP daha dürüst bir ölçü.
-- Makro ve mikro F1, exact-match oranı, Hamming loss.
-- **Etiket kardinalitesi:** gerçek ortalama etiket sayısı ile tahmin edilen ortalama sayı. Görseldeki "hep tek sınıf" hatasını
-  doğrudan ölçer.
-- **≥2 alt tipli örnekler:** tüm alt tiplerin bulunduğu oran ve en az birinin kaçırıldığı oran.
-- **Hasta düzeyinde bootstrap ile %95 güven aralığı:** 1000 tekrar, hasta ID'ye göre yeniden örnekleme. AUC, AP ve F1 için hesaplanır.
-  Aynı hastanın kesitleri bağımsız olmadığı için kesit düzeyinde bootstrap yapılmaz.
+- Sınıf başına precision, recall, specificity, F1 ve **AP**.
+- Makro ve mikro F1, exact-match, Hamming loss.
+- Etiket kardinalitesi: gerçek ve tahmin.
+- ≥2 alt tipli kesitlerde tüm alt tipleri bulma oranı.
+- **Karışıklık matrisi:** gerçek alt tip satırlarda, tahmin edilen alt tipler sütunlarda. EDH→SDH karışmasını gösterir.
+- Seri düzeyinde aynı metrikler.
+- **Hasta düzeyinde bootstrap ile %95 güven aralığı** (1000 tekrar), AUC, AP ve F1 için.
 
-`test_report.json` dosyasına `stage1`/`stage2` altında `multilabel` ve `ci95` anahtarları eklensin. Mevcut anahtarlar
-korunsun.
+`test_report.json` dosyasına `multilabel`, `confusion`, `ci95` ve `calibration` (ECE/Brier) anahtarları eklenir.
+Mevcut anahtarlar korunur.
 
-### T3. Kalibrasyon — `ich/calibration.py` (yeni)
+İlk analizi yeniden üretmek için `scripts/analyze_predictions.py <test_predictions.csv>` yazılsın. CPU'da saniyeler sürer.
+Notebook 03'te de çalışır.
 
-- Ölçümler: sınıf başına ECE (15 kova), Brier skoru ve güvenilirlik diyagramı (matplotlib PNG).
-- Düzeltme: holdout'ta sınıf başına **Platt ölçekleme** (`sigmoid(a*logit + b)`, 2 parametre/sınıf, LBFGS) ve karşılaştırma için
-  sınıf başına sıcaklık. Holdout wlogloss'unu düşüren seçilir. Kalibrasyon eşik ayarından **önce** yapılır. Eşikler
-  kalibre olasılıklar üzerinde ayarlanır.
-- Aşama-1 ham olasılıkları için önsel kayması düzeltmesini ayrıca raporla. Bu, portföyde iyi bir açıklama olur.
-  Formül: `logit' = logit + log(π_gerçek/(1-π_gerçek)) - log(π_eğitim/(1-π_eğitim))`.
-- Parametreler `calibration.json` dosyasına yazılır. `Predictor.predict_series` `p_final` değerini kalibre edilmiş olarak
-  döndürür. Ham olasılık da `p_raw` olarak kalır.
-- Rapor: test setinde kalibrasyon öncesi ve sonrası ECE/Brier, aşama 1 ve aşama 2 ayrı ayrı.
+### T3. Kalibrasyon raporu — `ich/calibration.py` (yeni) · küçük
 
-### T4. Grad-CAM: her pozitif sınıf için ayrı harita + nicel doğrulama — `ich/inference.py`, `ich/xai.py` (yeni)
+- Sınıf başına ECE (15 kova), Brier skoru ve güvenilirlik diyagramı (PNG). Aşama 1 ve aşama 2 için ayrı ayrı.
+- Aşama 1'de önsel kayması düzeltmesini göster: `logit + log(π/(1-π)) - log(π_tr/(1-π_tr))`. Burada `π_tr` dengeli epoch'taki
+  pozitif oranı. Ne kadar düzelttiği raporlanır. README için iyi bir açıklama olur.
+- Platt ölçekleme yalnızca holdout wlogloss'u düşürürse `calibration.json` dosyasına yazılır ve `Predictor` tarafından uygulanır.
 
-- `Predictor.gradcam(inp, class_idx, layer="last"|"mid")`:
-  - EfficientNetV2-S son öznitelik haritası 384 px'te 12×12'dir, kaba kalır.
-  - `"mid"` seçeneği stride-16 bir bloğa (24×24) hook takar. Blok `bb.blocks[-2]` olabilir, timm'de doğrula.
-  - Varsayılan `"last"` kalsın.
-- Opsiyonel olarak HiResCAM ekle (gradyan × aktivasyon, uzamsal ortalama almadan). Grad-CAM'e göre daha sadık haritalar üretir.
-- **Nicel doğrulama** (`ich/xai.py`, test pozitiflerinden ~500 kesit, notebook 03'te çalışır):
-  1. **Beyin içi enerji oranı:** CAM kütlesinin kafatası içi yumuşak dokuya (HU 0-100, `head_mask` içi, kemik hariç) düşen kısmı.
-     Düşük oran, modelin kafatası kenarına ya da artefakta baktığını gösterir.
-  2. **Model rastgeleleştirme sağlamlık testi** (Adebayo ve ark. 2018): son blokların ağırlıkları rastgeleleştirilir, CAM'ler yeniden
-     hesaplanır ve orijinalle Spearman korelasyonu ölçülür. Korelasyon yüksekse harita modeli değil görüntüyü yansıtıyor demektir.
-  3. T5 yapılırsa BHX kutularıyla **pointing game** ve kutu içi enerji oranı.
-- Çıktılar `xai_report.json` ve bir örnek ızgarası PNG'si. Izgarada her örnek için **gerçek etiket kümesi, tahmin kümesi ve her
-  pozitif sınıf için bir CAM** gösterilir. Başarısız örnekler de dahil edilir: kaçırılan alt tip ve yanlış pozitif.
+### T4. Grad-CAM: her pozitif sınıf için harita + nicel doğrulama — `ich/xai.py` (yeni) · yeniden eğitim yok
 
-### T5. Dış doğrulama: CQ500 + BHX kutuları — `notebooks/04_external_cq500.ipynb`, `ich/external.py` (yeni)
+- `Predictor.gradcam(..., layer="last"|"mid")`: son katman 384 px'te 12×12 kalıyor, `mid` stride-16 bir bloğa hook takar
+  (timm'de doğrula). Opsiyonel olarak HiResCAM.
+- Nicel kontroller (~500 test pozitif kesiti):
+  1. **Kafa içi enerji oranı:** CAM kütlesinin kafatası içi yumuşak dokuya (HU 0-100, kemik hariç) düşen payı. Ayrıca
+     kafatası/saçlı deri payı ayrı raporlanır. Bulgu 8'i doğrudan test eder.
+  2. **Model rastgeleleştirme sağlamlık testi** (Adebayo 2018): son bloklar rastgeleleştirilir, orijinal CAM ile Spearman korelasyonu
+     ölçülür.
+  3. Sınıfa duyarlılık: aynı kesitte farklı sınıfların CAM'leri birbirinden ne kadar farklı.
+- Yeni örnek ızgarası:
+  - Örnekler rastgele seçilir: TP, FN ve çok etiketli vakalar. **En emin 6 değil.**
+  - Beyin penceresi kullanılır.
+  - Her örnekte gerçek etiket kümesi ve eşikli tahmin kümesi, her pozitif sınıf için ayrı CAM.
+  - EDH→SDH karışması örnekleri ayrı bir panelde gösterilir.
+- Çıktılar `xai_report.json` ve PNG dosyaları.
 
-- **CQ500** (qure.ai): Hindistan'daki farklı merkezlerden ~491 BT çekimi, DICOM formatında.
-  - Etiketler `reads.csv` içinde, 3 radyoloğun okuması. Çoğunluk oyu esas alınır.
-  - Kapsanan sınıflar ICH, IPH, IVH, SDH, EDH, SAH. Yani bizim 6 sınıfla birebir örtüşüyor.
-  - Lisans CC BY-NC-SA 4.0: ticari olmayan kullanım serbest. Veri yeniden dağıtılmaz, sadece sonuçlar yayınlanır.
-  - İndirme bağlantısını ve boyutunu (~25-30 GB zip) uygulamadan önce doğrula.
-  - Colab'da hasta hasta indirilir, işlenir ve silinir. Disk sınırı nedeniyle tümü aynı anda tutulmaz.
-- **Seri seçimi:** her çekimde ince/kalın ve kemik/yumuşak doku kernel serileri var. Seri adı veya ConvolutionKernel bilgisine bakılarak
-  **yumuşak doku, ~5 mm kalınlıkta aksiyel** seri seçilir. RSNA da buna benzer.
-- **Seri düzeyi değerlendirme:** CQ500 etiketi çekim düzeyindedir. Raporlanacaklar: sınıf başına AUC ve AP, RSNA holdout eşikleriyle
-  duyarlılık ve özgüllük, bootstrap güven aralığı. RSNA test sonucuyla yan yana konur, bu da alan kaymasının ölçüsü olur.
+### T5. Seri düzeyi aşama 2 iyileştirmesi — `ich/model.py`, `ich/train_seq.py` · ucuz (dakikalar)
+
+- `SeqModel`'e opsiyonel **seri başlığı** ekle (`series_head=True`): attention-pooling + 6 çıkış. Bu başlık seri etiketiyle
+  (`max` kesit etiketi) eğitilir. Loss = kesit loss + λ·seri loss.
+- Eski ckpt'de `series_head` yoksa False kabul edilir, yükleme bozulmaz.
+- Seçim holdout'ta yapılır. Seri AUC/AP yükselmezse kapalı bırakılır ve sonuç "denendi" diye raporlanır.
+- Hiyerarşi cezası (opsiyonel): `relu(σ(z_alt) - σ(z_any))`.
+
+### T6. Aşama-1 yeniden eğitimi: aşırı öğrenme + epidural — `ich/train_slice.py`, `ich/dataset.py` · Colab ~3-5 saat
+
+Yeni bayraklar. Varsayılanları mevcut davranış olmalı ki eski komut aynı sonucu versin:
+- `--drop-path` (timm `drop_path_rate`). Öneri 0.2.
+- `--class-oversample "epidural:3"`: `epoch_indices` içinde EDH pozitif kesitleri epoch başına k kez alınır. Deterministik kalmalı,
+  resume bozulmamalı.
+- `--loss {bce,asl}`: Asymmetric Loss (γ-=4, γ+=0, clip 0.05).
+- `--early-stop N`: val wlogloss N epoch iyileşmezse durur. `last.pt` epoch sonunda yine yazılır.
+- Önerilen deney (tek koşu, Colab bütçesi sınırlı):
+  `--epochs 4 --drop-path 0.2 --class-oversample epidural:3 --neg-ratio 2 --out .../stage1_v2`
+  Kısa cosine programı aşırı öğrenmeyi sınırlar. Daha fazla negatif önsel kaymasını azaltır.
+- Seçim **val**'de yapılır: wlogloss ve EDH AP v1'den (epoch 2) iyiyse v2 kullanılır. Ardından notebook 03 v2 ile yeniden
+  çalışır ve test raporu son kez üretilir.
+- v1 ve v2'nin val eğrileri (`log.jsonl`) README'de karşılaştırılır. Aşırı öğrenme bulgusu ve çözümü portföy hikâyesinin
+  parçasıdır.
+- Notebook 02'ye `STAGE1_OUT`/`EXTRA_ARGS` değişkenleri eklenir. Notebook 03'e de hangi stage1 klasörünün kullanılacağı
+  parametre olarak verilir.
+
+### T7. Dış doğrulama: CQ500 + BHX kutuları — `notebooks/04_external_cq500.ipynb`, `ich/external.py` · opsiyonel, ~2 saat
+
+- **CQ500** (qure.ai):
+  - ~491 çekim, çekim düzeyi etiketler (3 radyolog, çoğunluk oyu). ICH/IPH/IVH/SDH/EDH/SAH sınıflarıyla birebir örtüşüyor.
+  - Lisans CC BY-NC-SA 4.0. İndirme bağlantısını ve boyutunu doğrula.
+  - Hasta hasta indir → işle → sil. İlerleme Drive'daki bir JSON'da tutulur.
+  - Seri seçimi: yumuşak doku kernel, ~5 mm aksiyel.
+  - DICOM yolu kullanıldığı için `Predictor.model_inputs()` zorunlu.
 - **BHX** (PhysioNet `bhx-brain-bounding-box`, CQ500 üzerine kanama kutuları):
-  - Lisans PhysioNet sayfasında doğrulanmalı. AWS kaydı CC BY-SA 4.0 diyor.
-  - Hangi sürümün kullanıldığı (1.1 mi, temiz alt küme mi) rapora yazılır.
+  - Lisansı PhysioNet sayfasında doğrula. AWS kaydı CC BY-SA 4.0 diyor. Kullanılan sürüm rapora yazılır.
   - Kutular SOPInstanceUID ile eşlenir.
-  - **Kırpma koordinatları gerekiyor.** `windowing.preprocess_series` için `return_boxes=True` seçeneği ekle. Varsayılan dönüş
-    değeri değişmesin. Bu seçenekle her seri için `(y0, x0, side)` ve ölçek döner, BHX kutuları 384 px uzayına taşınır.
-  - Metrikler: pointing game (CAM maksimumu kutu içinde mi) ve kutu içi CAM enerji oranı, sınıf başına.
-- Tahmini Colab süresi ~1.5-2.5 saat, çoğu indirme. GPU T4.
+  - `preprocess_series(..., return_boxes=True)` seçeneği eklenir. Varsayılan dönüş değeri aynı kalır. Bununla kutular 384 px
+    uzayına taşınır.
+  - Metrikler: pointing game ve kutu içi CAM enerjisi.
+- Rapor: RSNA testiyle yan yana AUC/AP, RSNA eşikleriyle duyarlılık/özgüllük ve güven aralığı.
 
-### T6 (opsiyonel, yeniden eğitim gerektirir): model tarafı iyileştirmeler
-
-Bunu yalnızca T2 raporu ihtiyaç gösterirse yap. Örneğin epidural recall < 0.6 ya da hiyerarşi çelişkisi > %1 ise.
-
-- `--loss {bce,asl}`: Asymmetric Loss (Ridnik ve ark. 2021, γ-=4, γ+=0, clip 0.05). Nadir pozitifli çok etiketli problemlere uygun.
-- `--hier-weight λ`: `relu(p_alt - p_any)` için ceza terimi.
-- `--ls` için az miktarda label smoothing (0.05). Aşırı güveni azaltır.
-- Bayrakların varsayılanları mevcut davranış olmalı: `bce`, `0` ve `0`. Yeni deney ayrı bir `--out` (`stage1_asl`) ile çalışır.
-  Holdout wlogloss/AP iyileşmezse README'de "denendi, işe yaramadı" diye raporlanır. Negatif sonuç da portföy değeridir.
-
-### T7. Arayüz + README
+### T8. Arayüz, README, notebook'lar
 
 - `app/app.py`:
-  - "Tespit edilen kanamalar" listesi: eşiği geçen tüm sınıflar, kalibre olasılıklarıyla birlikte. Çalışma noktası seçilebilir
-    olmalı (yüksek duyarlılık / dengeli F1).
-  - Grad-CAM için sınıf seçici: varsayılan olarak her pozitif sınıfın haritası. `argmax` kaldırılır.
+  - "Tespit edilen kanamalar" listesi: eşiği geçen tüm sınıflar. Çalışma noktası seçilebilir (yüksek duyarlılık / F1).
+  - Pozitif her sınıf için CAM seçici. `argmax` kalkar.
   - Kesit grafiğinde eşik çizgileri.
-- `README.md`:
-  - Sonuç tablosuna AP, F1@eşik, duyarlılık/özgüllük, ECE (önce/sonra) ve %95 güven aralığı eklenir.
-  - Yeni bölümler: "External validation (CQ500)" ve "Are the heatmaps faithful?". Bu bölümde enerji oranı, rastgeleleştirme
-    testi ve pointing game yer alır.
-  - T4 ızgarasından bir figür eklenir. Bu figür kaynak görseldeki gibi olur ama doğru çok etiketli halde, başarısız örnekler de içinde.
-- `docs/COLAB_REHBERI.md`: notebook 03 hücrelerinin ve notebook 04'ün Türkçe anlatımı.
+- README:
+  - Sonuç tablosu ilk test sonuçlarıyla dolduruldu. T1-T6 sonrası şunlar eklenir: AP, F1@eşik, duyarlılık/özgüllük, %95 GA,
+    ECE, seri düzeyi sonuçlar.
+  - Yeni bölümler: "What went wrong and what I fixed" (kanal sırası, aşırı öğrenme, EDH→SDH karışması), "Are the heatmaps
+    faithful?", "External validation" (T7 yapılırsa).
+- Notebook 03:
+  - `train_seq` eşikleri yazar, sonra `analyze_predictions`, güvenilirlik diyagramı, XAI raporu ve yeni ızgara çalışır.
+  - HF'ye `thresholds.json` (ve varsa `calibration.json`) da yüklenir.
+  - **Space'e güncel `ich/` yüklenir** (kanal düzeltmesi için).
 
-### T8. Notebook'lar (`scripts/make_notebooks.py`)
+## Uygulama sırası
 
-- **03:** `train_seq` (eşik ve kalibrasyonu kendisi yazar), ardından metrik raporu, güvenilirlik diyagramı, XAI raporu ve örnek ızgara.
-  Son olarak HF model reposuna `thresholds.json` ve `calibration.json` dosyaları da yüklenir.
-- **04 (yeni):** CQ500 indir/işle, tahmin, dış rapor, BHX pointing game. `--resume` desteği olur: işlenen hastalar Drive'daki
-  bir JSON'da tutulur.
-
-## Uygulama sırası ve kabul ölçütleri
-
-1. T2 + T3 + T1: metrikler, kalibrasyon, eşikler. Sentetik testler şunu kanıtlamalı:
-   - mükemmel ayrılabilir veride F1 = 1;
-   - bilinçli kaydırılmış olasılıklarda Platt sonrası ECE düşüyor;
-   - hiyerarşi kuralı çalışıyor.
-2. T4: sahte bir modelde CAM şekli doğru, enerji oranı [0,1] aralığında, rastgeleleştirme testi çalışıyor.
-3. T7 + T8: notebook 03 güncel, uygulama yeni anahtarlar olmadan da (eski checkpoint) çalışıyor.
-4. T5: sentetik DICOM ve sahte BHX kutusuyla uçtan uca test. Koordinat dönüşümü için birim testi yazılır.
-5. T6: yalnızca kullanıcı isterse ve T2 sonuçları gerekçelendirirse.
-
-Her adımdan sonra `pytest -q` yeşil olmalı. Mevcut 20 test bozulmamalı.
+1. T2 → T1 → T3. Sentetik testler: ayrılabilir veride F1=1, hiyerarşi kuralı, ECE hesabı, bootstrap'ın hastaya göre örneklemesi.
+2. T4. Sahte modelle CAM şekli, enerji oranı ∈ [0,1], rastgeleleştirme testi.
+3. T5. Eski `seq_best.pt` biçimi yüklenmeye devam etmeli, bunun testi yazılır.
+4. T6. `epoch_indices` oversample'ın deterministik olduğu ve varsayılanın eski çıktıyla birebir aynı kaldığı testlerle gösterilir.
+5. T8. Uygulama eski ckpt ile `thresholds.json` olmadan da çalışmalı.
+6. T7, kullanıcı isterse.
 
 ## Kullanıcının Colab'da yapacakları
 
-1. Notebook 02 (aşama 1) bitsin. Bu plan onu etkilemez.
-2. Notebook 03'ü yeniden **Run all**. Aşama 2, eşikler, kalibrasyon, çok etiketli rapor ve XAI hepsi burada çalışır.
-   Tahmini süre ~1-1.5 saat.
-3. Notebook 04'ü **Run all**. CQ500 dış testi, ~2 saat.
-4. (Opsiyonel) T6 için notebook 02'yi yeni bayraklarla ayrı bir çıktıya yeniden çalıştır. ~6-8 saat.
+1. Fable T1-T5 ve T8'i bitirince: notebook 03 → **Run all**. Mevcut v1 modelle, ~1 saat. Yeni rapor, ızgara ve Space güncellemesi
+   burada.
+2. Notebook 02'yi v2 ayarlarıyla çalıştır (T6, ~3-5 saat, kaldığı yerden devam edebilir).
+3. v2 val'de daha iyiyse notebook 03'ü v2 klasörüyle tekrar **Run all**. Son test raporu bu olur.
+4. (Opsiyonel) Notebook 04 → CQ500 dış testi.
 
 ## Kaynaklar
 
-- RSNA 2019 ICH yarışması, ağırlıklı çok etiketli log loss: https://www.rsna.org/rsnai/ai-image-challenge/rsna-intracranial-hemorrhage-detection-challenge-2019
-- BHX kanama kutuları (CQ500 üzerinde): https://physionet.org/content/bhx-brain-bounding-box/1.1/ · https://registry.opendata.aws/bhx-brain-bounding-box/
-- Zayıf denetimli ICH lokalizasyonu (Grad-CAM, BHX ile değerlendirme): https://arxiv.org/abs/2105.00781
-- Kaynak görselin çalışması: https://app.myesr.org/ai-blog/evaluation-of-techniques-to-improve-a-deep-learning-algorithm-for-the-automatic-detection-of-intracranial-haemorrhage-on-ct-head-imaging/
-- Adebayo ve ark. 2018, "Sanity Checks for Saliency Maps" · Ridnik ve ark. 2021, "Asymmetric Loss for Multi-Label Classification" ·
-  Guo ve ark. 2017, "On Calibration of Modern Neural Networks"
+- RSNA 2019 ICH yarışması: https://www.rsna.org/rsnai/ai-image-challenge/rsna-intracranial-hemorrhage-detection-challenge-2019
+- BHX: https://physionet.org/content/bhx-brain-bounding-box/1.1/ · https://registry.opendata.aws/bhx-brain-bounding-box/
+- Zayıf denetimli ICH lokalizasyonu (Grad-CAM + BHX): https://arxiv.org/abs/2105.00781
+- Adebayo ve ark. 2018 "Sanity Checks for Saliency Maps" · Ridnik ve ark. 2021 "Asymmetric Loss" · Guo ve ark. 2017
+  "On Calibration of Modern Neural Networks" · Draelos & Carin 2020 "HiResCAM"

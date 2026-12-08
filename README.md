@@ -45,12 +45,18 @@ per-slice probabilities · scan-level result · Grad-CAM heatmaps · Gradio demo
 
 Test split: 15% of patients, never used for training or model selection.
 
-| | weighted log loss ↓ | AUC any | AUC EDH | AUC IPH | AUC IVH | AUC SAH | AUC SDH | scan-level AUC |
-|---|---|---|---|---|---|---|---|---|
-| Stage 1 (2.5D CNN) | _tbd_ | | | | | | | |
-| Stage 1 + 2 (BiGRU) | _tbd_ | | | | | | | |
+Test set: 111,156 slices, 3,201 scans, 1,267 of them with hemorrhage.
 
-_Filled in from `test_report.json` after training (notebook 3)._
+| | weighted log loss ↓ | AUC any | AUC EDH | AUC IPH | AUC IVH | AUC SAH | AUC SDH | scan-level AUC any |
+|---|---|---|---|---|---|---|---|---|
+| Stage 1 (2.5D CNN) | 0.0738 | 0.983 | 0.970 | 0.990 | 0.996 | 0.974 | 0.974 | 0.983 |
+| Stage 1 + 2 (BiGRU) | **0.0595** | 0.986 | 0.973 | 0.991 | 0.996 | 0.979 | 0.979 | 0.983 |
+
+What these numbers hide, and the next steps (see [`docs/plans`](docs/plans)):
+- **Epidural is the weak class.** Its slice-level average precision is 0.27, despite an AUC of 0.97, because only 0.4% of slices are epidural. The model often reads epidural as subdural. Both bleeds lie against the skull.
+- **Stage 1 overfits after epoch 2.** Validation log loss rises from 0.080 to 0.097 by epoch 8. The best checkpoint is used, but a shorter, more regularized run should do better.
+- **Fixed thresholds are too strict for multi-label output.** At 0.5, the model predicts 1.08 subtypes per bleeding slice against 1.37 true. Thresholds tuned per class on held-out data are the next step.
+- Stage 2 is well calibrated (ECE 0.006 for "any"). Stage 1 over-predicts because of balanced sampling.
 
 ## Run it (Colab)
 

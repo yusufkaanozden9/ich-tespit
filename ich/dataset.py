@@ -1,7 +1,8 @@
 """Datasets for stage 1 (slice CNN) and stage 2 (series sequence model).
 
 Images on disk: <image_root>/<series_id>/<stem>.jpg, (384, 384, 3) uint8,
-channels = brain / subdural / bone windows.
+channels as stored = brain / subdural / bone windows (model input order is reversed,
+see SliceDataset._load).
 
 Stage-1 input for slice r is the 3 windows of slices r-k..r+k stacked
 (clamped at the series ends) -> (3 * (2k + 1), H, W) uint8 tensor.
@@ -51,7 +52,10 @@ class SliceDataset(Dataset):
         img = cv2.imread(os.path.join(self.root, sid, f"{stem}.jpg"), cv2.IMREAD_COLOR)
         if img is None:
             raise FileNotFoundError(f"{sid}/{stem}")
-        return img[..., ::-1]  # BGR -> RGB = brain, subdural, bone
+        # preprocess.py encoded (brain, subdural, bone) as if BGR, so imread returns that order and
+        # this flip makes it (bone, subdural, brain). Trained models use this order: keep it, and use
+        # Predictor.model_inputs() to build inputs from DICOM.
+        return img[..., ::-1]
 
     def __getitem__(self, i):
         sid, r = self.sids[i], int(self.ranks[i])

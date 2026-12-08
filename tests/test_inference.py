@@ -1,6 +1,8 @@
+import os
 import numpy as np
 import torch
 
+from ich.config import LABELS
 from ich.inference import Predictor, load_dicom_series, stack_context
 from ich.model import SeqModel, SliceModel
 from tests.conftest import fake_ct
@@ -56,3 +58,26 @@ def test_predictor_end_to_end(tmp_path):
     assert res["p_final"].shape == (5, 6) and np.all((res["p_final"] >= 0) & (res["p_final"] <= 1))
     cam = pr.gradcam(res["inputs"][2], class_idx=0)
     assert cam.shape == res["inputs"].shape[-2:] and cam.min() >= 0 and cam.max() <= 1
+
+
+def test_dicom_path_matches_training_channel_order(tmp_path):
+    """Training reads the stored JPEGs through SliceDataset; the demo builds inputs from DICOM.
+    Both must feed the model the same channel order."""
+    import cv2
+    from ich.dataset import SliceDataset
+    import pandas as pd
+    from ich.windowing import preprocess_series
+    hus = [s.astype(np.float32) - 1024 for s in fake_ct(np.random.default_rng(1), n=3, size=96)]
+    imgs = preprocess_series(hus, size=64)
+    os.makedirs(tmp_path / "S")
+    for k, im in enumerate(imgs):   # exactly how preprocess.py stores slices
+        ok, enc = cv2.imencode(".png", im); (tmp_path / "S" / f"IM{k}.jpg").write_bytes(enc.tobytes())
+    df = pd.DataFrame({"series_id": "S", "stem": [f"IM{k}" for k in range(3)], "rank": range(3),
+                       **{l: 0 for l in LABELS}})
+    x_train, _ = SliceDataset(df, str(tmp_path), context=1)[1]
+    s1 = SliceModel("resnet18", in_chans=9, pretrained=False)
+    torch.save({"model": s1.state_dict(), "in_chans": 9,
+                "args": {"backbone": "resnet18", "context": 1, "img_size": 64}}, tmp_path / "best.pt")
+    pr = Predictor(str(tmp_path / "best.pt"), device="cpu")
+    x_demo = pr.model_inputs(imgs)[1]
+    assert torch.equal(x_train, x_demo)

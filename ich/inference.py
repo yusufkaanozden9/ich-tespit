@@ -59,10 +59,19 @@ class Predictor:
             x = torch.nn.functional.interpolate(x, size=(self.img_size,) * 2, mode="bilinear", align_corners=False)
         return (x - 0.45) / 0.25
 
+    def model_inputs(self, imgs: list[np.ndarray]) -> torch.Tensor:
+        """Preprocessed images (brain, subdural, bone) -> model input in the training channel order.
+
+        Training reads the stored JPEGs with cv2 (which treats the stored array as BGR) and then
+        flips the channels (dataset.py), so the trained model sees (bone, subdural, brain) per slice.
+        The checkpoint is trained on that order, so inference must match it.
+        """
+        return stack_context([np.ascontiguousarray(im[..., ::-1]) for im in imgs], self.context)
+
     @torch.no_grad()
     def predict_series(self, hus: list[np.ndarray], batch: int = 32) -> dict:
         imgs = preprocess_series(hus)
-        x = stack_context(imgs, self.context)
+        x = self.model_inputs(imgs)
         logits, feats = [], []
         for i in range(0, len(x), batch):
             l, f = self.s1(self._prep(x[i:i + batch]), return_features=True)
