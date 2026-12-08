@@ -145,30 +145,11 @@ display(pd.DataFrame(rep['stage2']['confusion']).T.round(3))
 display(Image(f'{STAGE2_DIR}/reliability_test.png'))
 """),
     code("""
-# Grad-CAM: test setinde modelin en emin olduğu 6 kanamalı kesit
-import numpy as np, matplotlib.pyplot as plt, cv2
-from ich.inference import Predictor, stack_context
-from ich.config import LABELS
-pred = Predictor(f'{STAGE1_DIR}/best.pt', f'{STAGE2_DIR}/seq_best.pt')
-tp = pd.read_csv(f'{STAGE2_DIR}/test_predictions.csv')
-meta = pd.read_csv('/content/data/metadata.csv')
-top = tp[tp['any'] == 1].sort_values('p2_any', ascending=False).head(6)
-fig, axes = plt.subplots(2, 6, figsize=(18, 6))
-for k, (_, r) in enumerate(top.iterrows()):
-    stems = meta[meta.series_id == r.series_id].sort_values('rank').stem.tolist()
-    imgs = [cv2.imread(f'/content/data/images/{r.series_id}/{s}.jpg')[..., ::-1] for s in stems]
-    i = stems.index(r.stem)
-    x = stack_context(imgs, pred.context)[i]   # imgs already flipped like SliceDataset
-    true = [l for l in LABELS[1:] if r[l] == 1]
-    cls = 1 + int(np.argmax([r[f'p2_{l}'] for l in LABELS[1:]]))
-    cam = pred.gradcam(x, cls)
-    brain = imgs[i][..., 2]   # model order is (bone, subdural, brain) after the flip above
-    predl = [f'{l} {r[f"p2_{l}"]:.2f}' for l in LABELS[1:] if r[f'p2_{l}'] >= 0.5]
-    axes[0, k].imshow(brain, cmap='gray'); axes[0, k].set_title('true: ' + ', '.join(true), fontsize=8)
-    axes[1, k].imshow(brain, cmap='gray'); axes[1, k].imshow(cam, cmap='jet', alpha=0.4)
-    axes[1, k].set_title('pred≥0.5: ' + ', '.join(predl) + f'\\nCAM: {LABELS[cls]}', fontsize=8)
-for a in axes.flat: a.axis('off')
-plt.tight_layout(); plt.savefig(f'{DRIVE_DIR}/gradcam_examples.png', dpi=120); plt.show()
+# Grad-CAM gerçekten kanamaya mı bakıyor? (~500 rastgele kanamalı test kesiti, T4 ~10-15 dk)
+# Kafa içi / kemik / kafatası dışı ısı payı, model rastgeleleştirme testi, tipler arası harita farkı
+# + dürüst örnek ızgarası: doğru, kaçırılan, epidural->subdural karışan ve yanlış alarm örnekleri.
+!python -m ich.xai --data-root /content/data/images --meta /content/data/metadata.csv --stage1 {STAGE1_DIR}/best.pt --stage2-dir {STAGE2_DIR} --out {STAGE2_DIR}/xai
+display(Image(f'{STAGE2_DIR}/xai/example_grid.png'))
 """),
     code("""
 # Modeli ve demoyu Hugging Face'e yükle (ikisi de ÖZEL başlar; herkese açmak senin kararın)
@@ -177,7 +158,8 @@ api = HfApi()
 MODEL_REPO, SPACE = f'{HF_USER}/ich-detector', f'{HF_USER}/ich-detector-demo'
 api.create_repo(MODEL_REPO, private=True, exist_ok=True)
 files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
-         ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png')]
+         ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png',
+          'xai/xai_report.json', 'xai/example_grid.png')]
 for f in files:
     if os.path.exists(f):
         api.upload_file(path_or_fileobj=f, path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)

@@ -116,19 +116,53 @@ class Predictor:
         return {"slice": decide(p, self.thresholds["slice"][mode]), "series": series,
                 "detected": [l for l, on in zip(LABELS, series) if on]}
 
-    def gradcam(self, inp: torch.Tensor, class_idx: int) -> np.ndarray:
-        """inp: (C, H, W) uint8 from `predict_series()['inputs']`. Returns (H, W) map in [0, 1]."""
+    def gradcam(self, inp: torch.Tensor, class_idx: int, layer: str = "last",
+                method: str = "gradcam", model: SliceModel | None = None) -> np.ndarray:
+        """Class activation map for one slice. inp: (C, H, W) uint8 model input
+        (predict_series()['inputs'] or SliceDataset). Returns (H, W) in [0, 1].
+
+        layer:  "last" = final feature map (stride 32, 12x12 at 384 px)
+                "mid"  = last stride-16 stage (24x24 at 384 px): sharper, slightly less class-specific
+        method: "gradcam"  = channel weights = spatially averaged gradients (Selvaraju et al. 2017)
+                "hirescam" = gradient x activation per position, then summed (Draelos & Carin 2020);
+                             faithful to what the score actually used at each location
+        model:  optional other SliceModel with the same architecture (randomisation sanity check)
+        """
+        m = model or self.s1
         x = self._prep(inp[None])
-        bb = self.s1.backbone
-        with torch.enable_grad():
-            fmap = bb.forward_features(x)
-            fmap.retain_grad()
-            pooled = bb.forward_head(fmap, pre_logits=True)
-            score = self.s1.head(pooled)[0, class_idx]
-            self.s1.zero_grad(set_to_none=True)
-            score.backward()
-        w = fmap.grad.mean(dim=(2, 3), keepdim=True)
-        cam = torch.relu((w * fmap).sum(1, keepdim=True))
+        bb = m.backbone
+        acts = {}
+        handle = None
+        if layer == "mid":
+            name = [f["module"] for f in bb.feature_info if f["reduction"] == 16][-1]
+
+            def keep(mod, i, o):          # must return None, or it would replace the output
+                o.retain_grad()
+                acts["a"] = o
+
+            handle = bb.get_submodule(name).register_forward_hook(keep)
+        elif layer != "last":
+            raise ValueError(layer)
+        try:
+            with torch.enable_grad():
+                fmap = bb.forward_features(x)
+                fmap.retain_grad()
+                pooled = bb.forward_head(fmap, pre_logits=True)
+                score = m.head(pooled)[0, class_idx]
+                m.zero_grad(set_to_none=True)
+                score.backward()
+        finally:
+            if handle is not None:
+                handle.remove()
+        a = acts.get("a", fmap)
+        g = a.grad
+        if method == "gradcam":
+            cam = (g.mean(dim=(2, 3), keepdim=True) * a).sum(1, keepdim=True)
+        elif method == "hirescam":
+            cam = (g * a).sum(1, keepdim=True)
+        else:
+            raise ValueError(method)
+        cam = torch.relu(cam)
         cam = torch.nn.functional.interpolate(cam, size=inp.shape[-2:], mode="bilinear", align_corners=False)[0, 0]
         cam = cam.detach().cpu().numpy()
         return cam / cam.max() if cam.max() > 0 else cam
