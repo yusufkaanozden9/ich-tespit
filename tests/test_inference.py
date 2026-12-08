@@ -81,3 +81,31 @@ def test_dicom_path_matches_training_channel_order(tmp_path):
     pr = Predictor(str(tmp_path / "best.pt"), device="cpu")
     x_demo = pr.model_inputs(imgs)[1]
     assert torch.equal(x_train, x_demo)
+
+
+def test_predictor_uses_thresholds_and_calibration(tmp_path):
+    import json
+    s1 = SliceModel("resnet18", in_chans=9, pretrained=False)
+    torch.save({"model": s1.state_dict(), "in_chans": 9,
+                "args": {"backbone": "resnet18", "context": 1, "img_size": 64}}, tmp_path / "best.pt")
+    s2 = SeqModel(s1.feat_dim, hidden=16)
+    torch.save({"model": s2.state_dict(), "in_dim": s1.feat_dim, "hidden": 16}, tmp_path / "seq_best.pt")
+    hus = [s.astype(np.float32) - 1024 for s in fake_ct(np.random.default_rng(0), n=4, size=96)]
+
+    plain = Predictor(str(tmp_path / "best.pt"), str(tmp_path / "seq_best.pt"), device="cpu")
+    assert not plain.has_tuned_thresholds
+    r0 = plain.predict_series(hus)
+    assert np.allclose(r0["p_final"], r0["p_raw"])
+
+    zeros = {"slice": {"f1": [0.0] * 6, "sens": [0.0] * 6}, "series": {"f1": [0.0] * 6, "sens": [0.0] * 6}}
+    th = {"labels": LABELS, **zeros, "stage1": {"labels": LABELS, **zeros}}
+    (tmp_path / "thresholds.json").write_text(json.dumps(th))
+    (tmp_path / "calibration.json").write_text(json.dumps(
+        {"method": "platt", "params": [[1.0, 2.0]] * 6, "labels": LABELS}))
+    tuned = Predictor(str(tmp_path / "best.pt"), str(tmp_path / "seq_best.pt"), device="cpu")
+    r1 = tuned.predict_series(hus)
+    assert tuned.has_tuned_thresholds and (r1["p_final"] > r1["p_raw"]).all()     # +2 logit shift
+    d = tuned.decisions(r1["p_final"])
+    assert d["slice"].all() and d["detected"] == LABELS                            # threshold 0 -> all
+    only1 = Predictor(str(tmp_path / "best.pt"), device="cpu", thresholds=str(tmp_path / "thresholds.json"))
+    assert only1.thresholds["slice"]["f1"] == [0.0] * 6 and only1.cal is None

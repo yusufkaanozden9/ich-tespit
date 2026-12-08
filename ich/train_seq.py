@@ -5,7 +5,8 @@ Stage 2 is trained on the *val* split, whose slices stage 1 never trained on
 stage-1 outputs). A small part of val is held out for model selection. The
 test split is touched once, at the end, for both stages.
 
-    python -m ich.train_seq --feats-dir .../stage1 --out .../stage2
+    python -m ich.train_seq --feats-dir .../stage1 --out .../stage2 [--meta metadata.csv]
+    python -m ich.train_seq --feats-dir ... --out ... --eval-only .../stage2/seq_best.pt   # no retraining
 """
 from __future__ import annotations
 
@@ -22,8 +23,12 @@ from .config import LABEL_WEIGHTS, LABELS
 from .dataset import SeriesFeatureDataset, pad_collate
 from .extract import load_feats
 from .meta import patient_bucket
+from .calibration import (balanced_train_rates, calibrate, fit_calibration, prior_shift,
+                          reliability_plot, save_calibration)
+from .decision import fit_operating_points, save_thresholds, series_max
 from .metrics import summarize
 from .model import SeqModel, weighted_bce
+from .report import full_report, headline
 
 
 def sigmoid(x):
@@ -45,12 +50,34 @@ def stack(d: dict, ids):
     return np.concatenate([d[s] for s in ids])
 
 
-def series_level(labels: dict, probs: dict, ids) -> dict:
-    """Does the scan contain any bleed? label = max over slices, score = max prob."""
-    from sklearn.metrics import roc_auc_score
-    y = np.array([labels[s][:, 0].max() for s in ids])
-    p = np.array([probs[s][:, 0].max() for s in ids])
-    return {"series_auc_any": float(roc_auc_score(y, p)), "n_series": len(ids), "n_pos_series": int(y.sum())}
+def sig_dict(d: dict) -> dict:
+    return {s: sigmoid(v) for s, v in d.items()}
+
+
+
+
+def train(args, in_dim, fit_dl, hold_dl, hold, y_hold_sl, device):
+    model = SeqModel(in_dim, hidden=args.hidden).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
+    w = torch.tensor(LABEL_WEIGHTS, device=device)
+    best, best_state = float("inf"), None
+    for ep in range(args.epochs):
+        model.train()
+        for F_, L, Y, M, _ in fit_dl:
+            F_, L, Y, M = F_.to(device), L.to(device), Y.to(device), M.to(device)
+            F_ = F_ + 0.1 * torch.randn_like(F_)  # light feature noise against overfitting
+            loss = weighted_bce(model(F_, L, M), Y, w, M.float())
+            opt.zero_grad(); loss.backward(); opt.step()
+        sched.step()
+        pr = run_predict(model, hold_dl, device)
+        m = summarize(y_hold_sl, sigmoid(stack(pr, hold)))["wlogloss"]
+        if m < best:
+            best, best_state = m, {k: v.detach().clone() for k, v in model.state_dict().items()}
+        print(f"ep {ep} holdout wlogloss {m:.4f} (best {best:.4f})", flush=True)
+    model.load_state_dict(best_state)
+    torch.save({"model": best_state, "in_dim": in_dim, "hidden": args.hidden}, os.path.join(args.out, "seq_best.pt"))
+    return model
 
 
 def main(argv=None):
@@ -62,6 +89,11 @@ def main(argv=None):
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--hidden", type=int, default=256)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--eval-only", default=None, metavar="SEQ_CKPT",
+                    help="skip training: load this seq_best.pt, then fit thresholds/calibration and report")
+    ap.add_argument("--n-boot", type=int, default=1000, help="bootstrap resamples for 95%% CIs (0 = skip)")
+    ap.add_argument("--meta", default=None, help="metadata.csv: enables the stage-1 prior-shift calibration check")
+    ap.add_argument("--neg-ratio", type=float, default=1.5, help="stage-1 --neg-ratio (for the prior-shift check)")
     args = ap.parse_args(argv)
     os.makedirs(args.out, exist_ok=True)
     torch.manual_seed(args.seed)
@@ -82,48 +114,70 @@ def main(argv=None):
     fit_dl, hold_dl, test_dl = mk(va, fit, True), mk(va, hold, False), mk(te, te["series_ids"], False)
 
     in_dim = next(iter(va["feats"].values())).shape[1]
-    model = SeqModel(in_dim, hidden=args.hidden).to(device)
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
-    w = torch.tensor(LABEL_WEIGHTS, device=device)
-    y_hold = stack(va["labels"], hold)
-    best, best_state = float("inf"), None
-    base_hold = summarize(y_hold, sigmoid(stack(va["logits"], hold)))["wlogloss"]
+    y_hold_sl = stack(va["labels"], hold)
+    base_hold = summarize(y_hold_sl, sigmoid(stack(va["logits"], hold)))["wlogloss"]
     print(f"holdout stage1 wlogloss {base_hold:.4f}", flush=True)
+    if args.eval_only:
+        ck = torch.load(args.eval_only, map_location=device, weights_only=False)
+        model = SeqModel(ck["in_dim"], hidden=ck["hidden"]).to(device)
+        model.load_state_dict(ck["model"])
+        m = summarize(y_hold_sl, sigmoid(stack(run_predict(model, hold_dl, device), hold)))["wlogloss"]
+        print(f"eval-only: loaded {args.eval_only}; holdout wlogloss {m:.4f}", flush=True)
+    else:
+        model = train(args, in_dim, fit_dl, hold_dl, hold, y_hold_sl, device)
 
-    for ep in range(args.epochs):
-        model.train()
-        for F_, L, Y, M, _ in fit_dl:
-            F_, L, Y, M = F_.to(device), L.to(device), Y.to(device), M.to(device)
-            F_ = F_ + 0.1 * torch.randn_like(F_)  # light feature noise against overfitting
-            loss = weighted_bce(model(F_, L, M), Y, w, M.float())
-            opt.zero_grad(); loss.backward(); opt.step()
-        sched.step()
-        pr = run_predict(model, hold_dl, device)
-        m = summarize(y_hold, sigmoid(stack(pr, hold)))["wlogloss"]
-        if m < best:
-            best, best_state = m, {k: v.detach().clone() for k, v in model.state_dict().items()}
-        print(f"ep {ep} holdout wlogloss {m:.4f} (best {best:.4f})", flush=True)
+    # ---------------- decisions + calibration, fitted on held-out data only
+    pat = dict(zip(va["series_ids"], va["patient_ids"])) | dict(zip(te["series_ids"], te["patient_ids"]))
+    hold_pred = sig_dict(run_predict(model, hold_dl, device))
+    y_hold, p_hold = stack(va["labels"], hold), stack(hold_pred, hold)
+    g_hold = np.concatenate([[pat[s]] * len(va["labels"][s]) for s in hold])
+    cal = fit_calibration(y_hold, p_hold, g_hold)
+    save_calibration(cal, os.path.join(args.out, "calibration.json"))
+    print(f"calibration: {cal['method']} (holdout cross-fit wlogloss {cal['wlogloss_raw']:.4f} -> "
+          f"{cal['wlogloss_cv']:.4f})", flush=True)
+    hold_cal = {s: calibrate(v, cal) for s, v in hold_pred.items()}
+    th = fit_operating_points(y_hold, stack(hold_cal, hold),
+                              series_max(va["labels"], hold), series_max(hold_cal, hold))
+    # stage 1 never trained on any val slice, so its thresholds can use the whole val split
+    all_va = va["series_ids"]
+    p1_va = sig_dict(va["logits"])
+    th["stage1"] = fit_operating_points(stack(va["labels"], all_va), stack(p1_va, all_va),
+                                        series_max(va["labels"], all_va), series_max(p1_va, all_va))
+    save_thresholds(th, os.path.join(args.out, "thresholds.json"))
+    print("thresholds (slice, f1):", dict(zip(LABELS, th["slice"]["f1"])), flush=True)
 
-    model.load_state_dict(best_state)
-    torch.save({"model": best_state, "in_dim": in_dim, "hidden": args.hidden}, os.path.join(args.out, "seq_best.pt"))
-
-    # ---------------- final test report
+    # ---------------- final test report (the only time the test split is used)
     ids = te["series_ids"]
+    p1 = sig_dict(te["logits"])
+    p2_raw = sig_dict(run_predict(model, test_dl, device))
+    p2 = {s: calibrate(v, cal) for s, v in p2_raw.items()}
+    report = {"stage1": full_report(te["labels"], p1, ids, pat, th["stage1"], args.n_boot),
+              "stage2": full_report(te["labels"], p2, ids, pat, th, args.n_boot),
+              "stage2_uncalibrated_wlogloss": summarize(stack(te["labels"], ids), stack(p2_raw, ids))["wlogloss"],
+              "calibration_method": cal["method"],
+              "n_test_slices": int(sum(len(te["labels"][s]) for s in ids))}
     y = stack(te["labels"], ids)
-    p1 = {s: sigmoid(te["logits"][s]) for s in ids}
-    p2 = {s: sigmoid(v) for s, v in run_predict(model, test_dl, device).items()}
-    report = {"stage1": summarize(y, stack(p1, ids)) | series_level(te["labels"], p1, ids),
-              "stage2": summarize(y, stack(p2, ids)) | series_level(te["labels"], p2, ids),
-              "n_test_slices": int(len(y))}
-    print(json.dumps(report, indent=2), flush=True)
+    curves = {"stage 1": stack(p1, ids), "stage 1+2": stack(p2, ids)}
+    if args.meta:
+        meta = pd.read_csv(args.meta, usecols=["split", *LABELS])
+        rates = balanced_train_rates(meta.loc[meta.split == "train", LABELS].values, args.neg_ratio)
+        true_rates = meta.loc[meta.split == "train", LABELS].values.mean(0)
+        p1_ps = prior_shift(stack(p1, ids), rates, true_rates)
+        curves["stage 1 prior-shift"] = p1_ps
+        from .calibration import calibration_report
+        report["stage1_prior_shift"] = {"train_rates": rates.tolist(), "true_rates": true_rates.tolist(),
+                                        "wlogloss": summarize(y, p1_ps)["wlogloss"],
+                                        "calibration": calibration_report(y, p1_ps)}
+    reliability_plot(y, curves, os.path.join(args.out, "reliability_test.png"))
+    for k in ("stage1", "stage2"):
+        print(f"== {k}\n{headline(report[k])}", flush=True)
     with open(os.path.join(args.out, "test_report.json"), "w") as f:
         json.dump(report, f, indent=2)
     rows = []
     for s in ids:
         for k, stem in enumerate(te["stems"][s]):
-            rows.append([s, stem, *te["labels"][s][k], *p1[s][k], *p2[s][k]])
-    cols = (["series_id", "stem"] + LABELS + [f"p1_{c}" for c in LABELS] + [f"p2_{c}" for c in LABELS])
+            rows.append([pat[s], s, stem, *te["labels"][s][k], *p1[s][k], *p2[s][k]])
+    cols = (["patient_id", "series_id", "stem"] + LABELS + [f"p1_{c}" for c in LABELS] + [f"p2_{c}" for c in LABELS])
     pd.DataFrame(rows, columns=cols).to_csv(os.path.join(args.out, "test_predictions.csv"), index=False)
 
 

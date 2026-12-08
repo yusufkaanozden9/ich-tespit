@@ -1,8 +1,10 @@
+import pytest
 """Tiny end-to-end runs on CPU: train -> resume -> extract -> stage 2."""
 import json
 import os
 
 import numpy as np
+import pandas as pd
 import torch
 
 from ich import extract, train_seq, train_slice
@@ -54,7 +56,26 @@ def test_train_seq_reports(tmp_path):
                  logits=np.concatenate(L).astype(np.float32), labels=np.concatenate(Y))
     fake("val", 40); fake("test", 10)
     out = tmp_path / "s2"
-    train_seq.main(["--feats-dir", str(tmp_path), "--out", str(out), "--epochs", "3", "--hidden", "16"])
+    train_seq.main(["--feats-dir", str(tmp_path), "--out", str(out), "--epochs", "3", "--hidden", "16",
+                    "--n-boot", "20"])
     rep = json.load(open(out / "test_report.json"))
     assert set(rep) >= {"stage1", "stage2"} and np.isfinite(rep["stage2"]["wlogloss"])
-    assert (out / "test_predictions.csv").exists()
+    for k in ("multilabel", "series_multilabel", "confusion", "calibration", "ci95", "ap", "series_auc_any"):
+        assert k in rep["stage2"], k
+    assert rep["stage2"]["multilabel"]["f1"]["per_class"]["intraventricular"]["n_pos"] > 0
+    th = json.load(open(out / "thresholds.json"))
+    assert len(th["slice"]["f1"]) == 6 and len(th["stage1"]["series"]["sens"]) == 6
+    assert json.load(open(out / "calibration.json"))["method"] in ("platt", "none")
+    assert (out / "reliability_test.png").exists()
+    pred = pd.read_csv(out / "test_predictions.csv")
+    assert "patient_id" in pred.columns
+
+
+def test_train_seq_eval_only_reuses_checkpoint(tmp_path):
+    test_train_seq_reports(tmp_path)
+    out2 = tmp_path / "s2_eval"
+    train_seq.main(["--feats-dir", str(tmp_path), "--out", str(out2), "--n-boot", "0",
+                    "--eval-only", str(tmp_path / "s2" / "seq_best.pt")])
+    a = json.load(open(tmp_path / "s2" / "test_report.json"))["stage2"]["wlogloss"]
+    b = json.load(open(out2 / "test_report.json"))["stage2"]["wlogloss"]
+    assert a == pytest.approx(b, rel=1e-5) and not (out2 / "seq_best.pt").exists()

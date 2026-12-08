@@ -1,10 +1,14 @@
 """Inference on a raw CT series (DICOM) + Grad-CAM. Used by the demo app."""
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import torch
 
+from .calibration import calibrate, load_calibration
 from .config import LABELS
+from .decision import decide, load_thresholds
 from .model import SeqModel, SliceModel
 from .windowing import preprocess_series, to_hu
 
@@ -39,8 +43,16 @@ def stack_context(imgs: list[np.ndarray], context: int) -> torch.Tensor:
     return torch.from_numpy(np.ascontiguousarray(np.stack(out)))
 
 
+def _existing(path: str) -> str | None:
+    return path if os.path.exists(path) else None
+
+
 class Predictor:
-    def __init__(self, stage1_ckpt: str, stage2_ckpt: str | None = None, device: str | None = None):
+    def __init__(self, stage1_ckpt: str, stage2_ckpt: str | None = None, device: str | None = None,
+                 thresholds: str | None = None, calibration: str | None = None):
+        """thresholds / calibration: paths to the JSON files train_seq writes. By default they are
+        looked up next to the stage-2 checkpoint; without them p_final is uncalibrated and
+        decisions use 0.5."""
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         ck = torch.load(stage1_ckpt, map_location=self.device, weights_only=False)
         a = ck["args"]
@@ -52,6 +64,16 @@ class Predictor:
             c2 = torch.load(stage2_ckpt, map_location=self.device, weights_only=False)
             self.s2 = SeqModel(c2["in_dim"], hidden=c2["hidden"]).to(self.device).eval()
             self.s2.load_state_dict(c2["model"])
+        side = os.path.dirname(stage2_ckpt) if stage2_ckpt else None
+        thresholds = thresholds or (side and _existing(os.path.join(side, "thresholds.json")))
+        calibration = calibration or (side and _existing(os.path.join(side, "calibration.json")))
+        self.cal = load_calibration(calibration) if calibration and self.s2 is not None else None
+        th = load_thresholds(thresholds) if thresholds else None
+        if th is not None and self.s2 is None:
+            th = th.get("stage1")                 # stage-1-only predictions need stage-1 thresholds
+        half = [0.5] * len(LABELS)
+        self.thresholds = th or {"slice": {"f1": half, "sens": half}, "series": {"f1": half, "sens": half}}
+        self.has_tuned_thresholds = th is not None
 
     def _prep(self, x: torch.Tensor) -> torch.Tensor:
         x = x.to(self.device).float() / 255.0
@@ -81,11 +103,18 @@ class Predictor:
         if self.s2 is not None:
             m = torch.ones(1, len(x), dtype=torch.bool, device=self.device)
             z = self.s2(feats[None], logits[None], m)[0]
-            res["p_final"] = torch.sigmoid(z).cpu().numpy()
+            res["p_raw"] = torch.sigmoid(z).cpu().numpy()
+            res["p_final"] = calibrate(res["p_raw"], self.cal).astype(np.float32)
         else:
-            res["p_final"] = res["p_stage1"]
+            res["p_raw"] = res["p_final"] = res["p_stage1"]
         res["labels"] = LABELS
         return res
+
+    def decisions(self, p: np.ndarray, mode: str = "f1") -> dict:
+        """Multi-label calls for one series: per slice (S, 6) bool and for the scan (6,) bool."""
+        series = decide(p.max(0, keepdims=True), self.thresholds["series"][mode])[0]
+        return {"slice": decide(p, self.thresholds["slice"][mode]), "series": series,
+                "detected": [l for l, on in zip(LABELS, series) if on]}
 
     def gradcam(self, inp: torch.Tensor, class_idx: int) -> np.ndarray:
         """inp: (C, H, W) uint8 from `predict_series()['inputs']`. Returns (H, W) map in [0, 1]."""

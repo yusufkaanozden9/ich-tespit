@@ -89,34 +89,68 @@ log.plot(x='epoch', y='wlogloss', marker='o', title='Validation weighted log los
 
 nb3 = [
     md("""
-# 3 · Aşama 2 (seri modeli), test sonuçları, demo
+# 3 · Aşama 2 (seri modeli), eşikler, test raporu, demo
 
-1. En iyi aşama-1 modeliyle val + test serilerinin kesit özelliklerini çıkar.
-2. BiGRU'yu val özellikleri üzerinde eğit (aşama 1 bu kesitleri hiç görmedi).
-3. Test setinde iki aşamayı da raporla (test seti sadece burada, bir kez kullanılır).
-4. Modeli HF model reposuna yükle, Gradio demosunu HF Space olarak kur (ikisi de **özel** başlar).
+1. En iyi aşama-1 modeliyle val ve test serilerinin kesit özelliklerini çıkarır (Drive'da zaten varsa bu adım atlanır).
+2. BiGRU'yu val özellikleri üzerinde eğitir. Aşama 1 bu kesitleri hiç görmedi. `REUSE_STAGE2 = True` ise mevcut
+   `seq_best.pt` yeniden eğitilmeden kullanılır.
+3. **Holdout'ta** (val kovası 82-84) her kanama tipi için ayrı eşik ve kalibrasyon ayarlanır: `thresholds.json`,
+   `calibration.json`.
+4. Test setinde iki aşama da raporlanır: AUC, AP, F1, duyarlılık/özgüllük, %95 güven aralığı, karışıklık tablosu
+   ve kalibrasyon. Test seti eşik ayarında kullanılmaz.
+5. Model ve demo HF'ye yüklenir. İkisi de **özel** başlar.
 """),
     SETUP,
+    code("""
+# Hangi model? İlk eğitim: stage1 / stage2. Yeni aşama-1 denemesi (T6) için örn. 'stage1_v2' / 'stage2_v2'.
+STAGE1_DIR = f'{DRIVE_DIR}/stage1'
+STAGE2_DIR = f'{DRIVE_DIR}/stage2'
+REUSE_STAGE2 = True   # seq_best.pt varsa yeniden eğitme, sadece eşik/kalibrasyon/rapor
+os.makedirs(STAGE2_DIR, exist_ok=True)
+"""),
     FETCH,
     code("""
-!python -m ich.extract --data-root /content/data/images --meta /content/data/metadata.csv \\
-    --ckpt {DRIVE_DIR}/stage1/best.pt --out {DRIVE_DIR}/stage1 --splits val test --workers 2
+import os
+if all(os.path.exists(f'{STAGE1_DIR}/feats_{s}.npz') for s in ('val', 'test')):
+    print("özellikler Drive'da var, çıkarma atlandı")
+else:
+    !python -m ich.extract --data-root /content/data/images --meta /content/data/metadata.csv --ckpt {STAGE1_DIR}/best.pt --out {STAGE1_DIR} --splits val test --workers 2
 """),
     code("""
-!python -m ich.train_seq --feats-dir {DRIVE_DIR}/stage1 --out {DRIVE_DIR}/stage2
+EXTRA = f'--eval-only {STAGE2_DIR}/seq_best.pt' if REUSE_STAGE2 and os.path.exists(f'{STAGE2_DIR}/seq_best.pt') else ''
+print('mod:', 'sadece değerlendirme' if EXTRA else 'aşama 2 eğitimi')
+!python -m ich.train_seq --feats-dir {STAGE1_DIR} --out {STAGE2_DIR} --meta /content/data/metadata.csv {EXTRA}
 """),
     code("""
+# Rapor: tip başına metrikler (F1 çalışma noktası), güven aralıkları, karışıklık tablosu, kalibrasyon
 import json, pandas as pd
-rep = json.load(open(f'{DRIVE_DIR}/stage2/test_report.json'))
-pd.DataFrame({k: v for k, v in rep.items() if isinstance(v, dict)}).round(4)
+from IPython.display import Image, display
+rep = json.load(open(f'{STAGE2_DIR}/test_report.json'))
+rows = []
+for stage in ('stage1', 'stage2'):
+    r = rep[stage]
+    for name, c in r['multilabel']['f1']['per_class'].items():
+        ci = r.get('ci95', {}).get(f'ap_{name}', [None, None])
+        rows.append({'aşama': stage, 'tip': name, 'AUC': r[f'auc_{name}'], 'AP': c['ap'], 'AP %95 GA': ci,
+                     'F1': c['f1'], 'duyarlılık': c['recall'], 'özgüllük': c['specificity'],
+                     'eşik': r['multilabel']['f1']['thresholds'][list(r['multilabel']['f1']['per_class']).index(name)],
+                     'seri AUC': r['series_auc'][name], 'seri AP': r['series_ap'][name]})
+display(pd.DataFrame(rows).round(4))
+for stage in ('stage1', 'stage2'):
+    m = rep[stage]['multilabel']['f1']
+    print(f"{stage}: wlogloss {rep[stage]['wlogloss']:.4f} | kanamalı kesitte tip sayısı gerçek {m['cardinality_true']:.2f}"
+          f" / tahmin {m['cardinality_pred']:.2f} | çok tipli kesitlerde hepsi bulundu {m['multi_all_found']:.1%}")
+print('\\nKarışıklık (satır = gerçek tip, sütun = o kesitlerde çağrılan tip):')
+display(pd.DataFrame(rep['stage2']['confusion']).T.round(3))
+display(Image(f'{STAGE2_DIR}/reliability_test.png'))
 """),
     code("""
 # Grad-CAM: test setinde modelin en emin olduğu 6 kanamalı kesit
 import numpy as np, matplotlib.pyplot as plt, cv2
 from ich.inference import Predictor, stack_context
 from ich.config import LABELS
-pred = Predictor(f'{DRIVE_DIR}/stage1/best.pt', f'{DRIVE_DIR}/stage2/seq_best.pt')
-tp = pd.read_csv(f'{DRIVE_DIR}/stage2/test_predictions.csv')
+pred = Predictor(f'{STAGE1_DIR}/best.pt', f'{STAGE2_DIR}/seq_best.pt')
+tp = pd.read_csv(f'{STAGE2_DIR}/test_predictions.csv')
 meta = pd.read_csv('/content/data/metadata.csv')
 top = tp[tp['any'] == 1].sort_values('p2_any', ascending=False).head(6)
 fig, axes = plt.subplots(2, 6, figsize=(18, 6))
@@ -132,7 +166,7 @@ for k, (_, r) in enumerate(top.iterrows()):
     predl = [f'{l} {r[f"p2_{l}"]:.2f}' for l in LABELS[1:] if r[f'p2_{l}'] >= 0.5]
     axes[0, k].imshow(brain, cmap='gray'); axes[0, k].set_title('true: ' + ', '.join(true), fontsize=8)
     axes[1, k].imshow(brain, cmap='gray'); axes[1, k].imshow(cam, cmap='jet', alpha=0.4)
-    axes[1, k].set_title('pred≥0.5: ' + ', '.join(predl) + f'\nCAM: {LABELS[cls]}', fontsize=8)
+    axes[1, k].set_title('pred≥0.5: ' + ', '.join(predl) + f'\\nCAM: {LABELS[cls]}', fontsize=8)
 for a in axes.flat: a.axis('off')
 plt.tight_layout(); plt.savefig(f'{DRIVE_DIR}/gradcam_examples.png', dpi=120); plt.show()
 """),
@@ -142,8 +176,11 @@ from huggingface_hub import HfApi
 api = HfApi()
 MODEL_REPO, SPACE = f'{HF_USER}/ich-detector', f'{HF_USER}/ich-detector-demo'
 api.create_repo(MODEL_REPO, private=True, exist_ok=True)
-for f in ['stage1/best.pt', 'stage2/seq_best.pt', 'stage2/test_report.json']:
-    api.upload_file(path_or_fileobj=f'{DRIVE_DIR}/{f}', path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)
+files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
+         ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png')]
+for f in files:
+    if os.path.exists(f):
+        api.upload_file(path_or_fileobj=f, path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)
 api.create_repo(SPACE, repo_type='space', space_sdk='gradio', private=True, exist_ok=True)
 api.upload_folder(folder_path='app', repo_id=SPACE, repo_type='space')
 api.upload_folder(folder_path='ich', path_in_repo='ich', repo_id=SPACE, repo_type='space',
