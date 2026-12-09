@@ -66,12 +66,13 @@ def load_feats(path: str):
     off = z["offsets"]
     res = {"series_ids": list(z["series_ids"]), "patient_ids": list(z["patient_ids"]),
            "feats": {}, "logits": {}, "labels": {}, "stems": {}}
+    # read each array once: z[key] re-reads the whole array from the file on every access,
+    # so indexing it inside the loop is quadratic (minutes-to-hours on a Drive mount)
+    arrs = {k: z[k] for k in ("feats", "logits", "labels", "stems")}
     for i, s in enumerate(res["series_ids"]):
         a, b = off[i], off[i + 1]
-        res["feats"][s] = z["feats"][a:b]
-        res["logits"][s] = z["logits"][a:b]
-        res["labels"][s] = z["labels"][a:b]
-        res["stems"][s] = z["stems"][a:b]
+        for k, v in arrs.items():
+            res[k][s] = v[a:b]
     return res
 
 

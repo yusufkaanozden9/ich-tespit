@@ -99,6 +99,7 @@ def main(argv=None):
     torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    print("loading stage-1 features...", flush=True)
     va = load_feats(os.path.join(args.feats_dir, "feats_val.npz"))
     te = load_feats(os.path.join(args.feats_dir, "feats_test.npz"))
     # val buckets are 70-84: hold out patients in buckets 82-84 for model selection
@@ -147,6 +148,7 @@ def main(argv=None):
     print("thresholds (slice, f1):", dict(zip(LABELS, th["slice"]["f1"])), flush=True)
 
     # ---------------- final test report (the only time the test split is used)
+    print(f"test report (bootstrap {args.n_boot} resamples per stage, a few minutes)...", flush=True)
     ids = te["series_ids"]
     p1 = sig_dict(te["logits"])
     p2_raw = sig_dict(run_predict(model, test_dl, device))
