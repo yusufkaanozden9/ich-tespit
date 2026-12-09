@@ -189,3 +189,37 @@ def test_preprocess_recovers_from_broken_connection(source_tar, tmp_path, monkey
     assert calls["n"] >= 2 and st.done and st.n_slices == 18
     got = _shard_contents(tmp_path / "out")
     assert {k: len(v) for k, v in got.items()} == {"ID_se0": 5, "ID_se1": 6, "ID_se2": 7}
+
+
+def test_epoch_indices_oversample():
+    import pandas as pd
+    from ich.config import LABELS
+    from ich.dataset import epoch_indices, parse_oversample
+    rng = np.random.default_rng(0)
+    y = np.zeros((200, 6), int)
+    y[:40, 0] = 1; y[:5, 1] = 1; y[3:10, 4] = 1        # 5 epidural (3 of them also subarachnoid)
+    df = pd.DataFrame(y, columns=LABELS)
+    base = epoch_indices(df, 1.5, 7, 2)
+    assert np.array_equal(base, epoch_indices(df, 1.5, 7, 2, {}))      # default = v1 sampler
+    ov = epoch_indices(df, 1.5, 7, 2, parse_oversample("epidural:3, subarachnoid:2"))
+    c = np.bincount(ov, minlength=200)
+    assert (c[:5] == 3).all() and (c[5:10] == 2).all() and (c[10:40] == 1).all()
+    assert np.array_equal(ov, epoch_indices(df, 1.5, 7, 2, {"epidural": 3, "subarachnoid": 2}))
+    assert len(ov) == len(base) + 5 * 2 + 5
+    with pytest.raises(ValueError):
+        parse_oversample("any:2")
+
+
+def test_weighted_asl():
+    import torch
+    from ich.model import weighted_asl, weighted_bce
+    w = torch.ones(6)
+    logits = torch.randn(64, 6, requires_grad=True)
+    y = (torch.rand(64, 6) < 0.2).float()
+    l = weighted_asl(logits, y, w)
+    l.backward()
+    assert torch.isfinite(l) and torch.isfinite(logits.grad).all()
+    # gamma 0, no clip = plain BCE
+    assert torch.allclose(weighted_asl(logits, y, w, 0.0, 0.0, 0.0), weighted_bce(logits, y, w), atol=1e-5)
+    # easy negatives below the clip give no loss
+    assert weighted_asl(torch.full((2, 6), -5.0), torch.zeros(2, 6), w).item() == 0.0

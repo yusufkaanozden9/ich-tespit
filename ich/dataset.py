@@ -66,10 +66,31 @@ class SliceDataset(Dataset):
         return x, torch.from_numpy(self.y[i])
 
 
-def epoch_indices(df: pd.DataFrame, neg_ratio: float, seed: int, epoch: int) -> np.ndarray:
+def parse_oversample(spec: str | None) -> dict[str, int]:
+    """"epidural:3,subarachnoid:2" -> {"epidural": 3, "subarachnoid": 2}."""
+    out: dict[str, int] = {}
+    for part in (spec or "").split(","):
+        if not part.strip():
+            continue
+        name, k = part.split(":")
+        name = name.strip()
+        if name not in LABELS or name == "any":
+            raise ValueError(f"unknown subtype {name!r}; choose from {LABELS[1:]}")
+        out[name] = int(k)
+        if out[name] < 1:
+            raise ValueError("oversample factor must be >= 1")
+    return out
+
+
+def epoch_indices(df: pd.DataFrame, neg_ratio: float, seed: int, epoch: int,
+                  oversample: dict[str, int] | None = None) -> np.ndarray:
     """All positive slices + `neg_ratio` x as many random negatives, shuffled.
 
-    Deterministic in (seed, epoch) so an interrupted epoch can be resumed.
+    oversample {"epidural": 3}: slices positive for that subtype appear 3 times per epoch
+    (a slice with several oversampled subtypes gets the largest factor). Negatives are still
+    counted from the number of distinct positive slices.
+    Deterministic in (seed, epoch) so an interrupted epoch can be resumed. With no
+    oversample the result is identical to the original sampler.
     neg_ratio <= 0 means use every slice.
     """
     rng = np.random.default_rng([seed, epoch])
@@ -79,7 +100,13 @@ def epoch_indices(df: pd.DataFrame, neg_ratio: float, seed: int, epoch: int) -> 
     if neg_ratio > 0:
         n = min(len(neg), int(round(neg_ratio * len(pos))))
         neg = rng.choice(neg, n, replace=False)
-    idx = np.concatenate([pos, neg])
+    extra = []
+    if oversample:
+        k = np.ones(len(df), dtype=int)
+        for name, f in oversample.items():
+            k = np.where(df[name].values == 1, np.maximum(k, f), k)
+        extra = [np.repeat(pos, k[pos] - 1)]
+    idx = np.concatenate([pos, neg, *extra])
     rng.shuffle(idx)
     return idx
 

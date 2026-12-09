@@ -85,3 +85,23 @@ def test_train_seq_eval_only_reuses_checkpoint(tmp_path):
     assert a == pytest.approx(b, rel=1e-5) and not (out2 / "seq_best.pt").exists()
     rep = json.load(open(out2 / "test_report.json"))
     assert "stage1_prior_shift" in rep and (out2 / "reliability_test.png").exists()
+
+
+def test_train_v2_flags_and_early_stop(image_dir, tmp_path):
+    root, df = image_dir
+    meta = str(tmp_path / "meta.csv"); df.to_csv(meta, index=False)
+    out = str(tmp_path / "s1")
+    flags = ["--drop-path", "0.2", "--class-oversample", "epidural:3", "--loss", "asl", "--early-stop", "1"]
+    train_slice.main(_args(root, meta, out, ["--epochs", "6", *flags]))
+    ck = torch.load(os.path.join(out, "last.pt"), weights_only=False)
+    log = [json.loads(l) for l in open(os.path.join(out, "log.jsonl"))]
+    assert "ap_epidural" in log[0]
+    assert ck["epoch"] == len(log) and "bad_epochs" in ck
+    if len(log) < 6:                       # stopped early: rerunning must not train further
+        assert ck["bad_epochs"] >= 1
+        train_slice.main(_args(root, meta, out, ["--epochs", "6", *flags]))
+        assert len(open(os.path.join(out, "log.jsonl")).readlines()) == len(log)
+    # best.pt from a drop-path model loads into the plain model used by extract/inference
+    from ich.model import SliceModel
+    best = torch.load(os.path.join(out, "best.pt"), weights_only=False)
+    SliceModel("resnet18", in_chans=best["in_chans"], pretrained=False).load_state_dict(best["model"])

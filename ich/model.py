@@ -13,10 +13,12 @@ _MEAN, _STD = 0.45, 0.25
 
 class SliceModel(nn.Module):
     def __init__(self, backbone: str = "tf_efficientnetv2_s.in21k_ft_in1k", in_chans: int = 9,
-                 num_classes: int = len(LABELS), pretrained: bool = True, drop: float = 0.3):
+                 num_classes: int = len(LABELS), pretrained: bool = True, drop: float = 0.3,
+                 drop_path: float = 0.0):
         super().__init__()
+        kw = {"drop_path_rate": drop_path} if drop_path else {}   # no parameters: checkpoints stay compatible
         self.backbone = timm.create_model(backbone, pretrained=pretrained, in_chans=in_chans,
-                                          num_classes=0, global_pool="avg")
+                                          num_classes=0, global_pool="avg", **kw)
         self.feat_dim = self.backbone.num_features
         self.drop = nn.Dropout(drop)
         self.head = nn.Linear(self.feat_dim, num_classes)
@@ -67,4 +69,20 @@ def weighted_bce(logits: torch.Tensor, y: torch.Tensor, weights: torch.Tensor,
     l = (l * weights).sum(-1) / weights.sum()
     if mask is not None:
         return (l * mask).sum() / mask.sum().clamp(min=1)
+    return l.mean()
+
+
+def weighted_asl(logits: torch.Tensor, y: torch.Tensor, weights: torch.Tensor,
+                 gamma_neg: float = 4.0, gamma_pos: float = 0.0, clip: float = 0.05) -> torch.Tensor:
+    """Asymmetric Loss (Ridnik et al., 2021), class-weighted like weighted_bce.
+
+    Down-weights easy negatives (focusing gamma_neg) and ignores negatives with p < clip,
+    so rare positives get more of the gradient. Outputs are no longer calibrated
+    probabilities: stage 2 + the calibration step are expected to fix that.
+    """
+    p = torch.sigmoid(logits)
+    p_neg = (p - clip).clamp(min=0) if clip > 0 else p
+    lp = -y * (1 - p).pow(gamma_pos) * nn.functional.logsigmoid(logits)
+    ln = -(1 - y) * p_neg.pow(gamma_neg) * torch.log((1 - p_neg).clamp(min=1e-8))
+    l = ((lp + ln) * weights).sum(-1) / weights.sum()
     return l.mean()

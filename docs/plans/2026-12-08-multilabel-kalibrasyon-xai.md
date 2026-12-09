@@ -205,3 +205,12 @@ Yeni bayraklar. Varsayılanları mevcut davranış olmalı ki eski komut aynı s
 - Zayıf denetimli ICH lokalizasyonu (Grad-CAM + BHX): https://arxiv.org/abs/2105.00781
 - Adebayo ve ark. 2018 "Sanity Checks for Saliency Maps" · Ridnik ve ark. 2021 "Asymmetric Loss" · Guo ve ark. 2017
   "On Calibration of Modern Neural Networks" · Draelos & Carin 2020 "HiResCAM"
+
+## Durum (2026-12-10)
+
+- T1–T4 Colab'da gerçek veriyle çalıştı (v1 modeli, eval-only):
+  - F1 eşikleri (holdout'ta ayarlandı): tahmin edilen tip sayısı 1.08 → 1.30 (gerçek 1.37). Çok tipli kesitlerde hepsinin bulunma oranı %46.8 → %60.6.
+  - EDH duyarlılığı 0.13 → 0.35 (eşik 0.11). AP değişmedi (0.265): sıralama sorunu eşikle düzelmez → T6.
+  - XAI (son katman): IPH/IVH/SAH ısısı kafa içinde (medyan %77–90). EDH'de medyan %89'u kafa dışında (n=9). SDH'de %26'sı dışarıda.
+    Rastgeleleştirme Spearman ≈ 0, yani test geçti. Orta katmanla tekrar kontrol notebook 3'e eklendi.
+- T6 kodu hazır: `--drop-path`, `--class-oversample`, `--loss asl`, `--early-stop`, val log'unda `ap_*`. Notebook 2 v2 için ayarlı.

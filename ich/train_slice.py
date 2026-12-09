@@ -23,9 +23,10 @@ from torch.utils.data import DataLoader, Subset
 
 from .augment import gpu_augment
 from .config import LABEL_WEIGHTS, LABELS
-from .dataset import SliceDataset, epoch_indices, filter_available
+from .dataset import SliceDataset, epoch_indices, filter_available, parse_oversample
 from .metrics import summarize
-from .model import SliceModel, weighted_bce
+from sklearn.metrics import average_precision_score
+from .model import SliceModel, weighted_asl, weighted_bce
 
 
 def get_args(argv=None):
@@ -48,6 +49,11 @@ def get_args(argv=None):
     p.add_argument("--workers", type=int, default=os.cpu_count() or 2)
     p.add_argument("--ckpt-minutes", type=float, default=15)
     p.add_argument("--seed", type=int, default=42)
+    # regularisation / rare-class options (defaults = the v1 run)
+    p.add_argument("--drop-path", type=float, default=0.0, help="stochastic depth rate in the backbone")
+    p.add_argument("--class-oversample", default="", help='e.g. "epidural:3": that subtype\'s slices k x per epoch')
+    p.add_argument("--loss", choices=["bce", "asl"], default="bce")
+    p.add_argument("--early-stop", type=int, default=0, help="stop after N epochs without val improvement (0 = off)")
     p.add_argument("--max-steps", type=int, default=0, help="debug: stop after N steps")
     p.add_argument("--limit-series", type=int, default=0, help="debug: use N series per split")
     return p.parse_args(argv)
@@ -91,6 +97,11 @@ def predict(model, loader, device, img_size, amp: bool, return_features=False):
     return (logits, torch.cat(feats).numpy()) if return_features else logits
 
 
+def per_class_ap(y, p) -> dict:
+    return {k: float(average_precision_score(y[:, j], p[:, j])) if 0 < y[:, j].sum() < len(y) else float("nan")
+            for j, k in enumerate(LABELS)}
+
+
 def lr_at(step, total, base, warmup):
     if step < warmup:
         return base * (step + 1) / warmup
@@ -112,7 +123,10 @@ def main(argv=None):
     va_ds = SliceDataset(va_df, args.data_root, args.context)
     in_chans = 3 * (2 * args.context + 1)
 
-    model = SliceModel(args.backbone, in_chans=in_chans, pretrained=bool(args.pretrained)).to(device)
+    model = SliceModel(args.backbone, in_chans=in_chans, pretrained=bool(args.pretrained),
+                       drop_path=args.drop_path).to(device)
+    oversample = parse_oversample(args.class_oversample)
+    loss_fn = weighted_asl if args.loss == "asl" else weighted_bce
     ema = None
     if args.ema > 0:
         from timm.utils import ModelEmaV3
@@ -121,12 +135,12 @@ def main(argv=None):
     scaler = torch.amp.GradScaler(enabled=amp)
     weights = torch.tensor(LABEL_WEIGHTS, device=device)
 
-    steps_per_epoch = len(epoch_indices(tr_df, args.neg_ratio, args.seed, 0)) // args.bs
+    steps_per_epoch = len(epoch_indices(tr_df, args.neg_ratio, args.seed, 0, oversample)) // args.bs
     total_steps = steps_per_epoch * args.epochs
     warmup = max(1, int(args.warmup_frac * total_steps))
 
     # ---------------- resume
-    start_epoch, start_step, global_step, best = 0, 0, 0, float("inf")
+    start_epoch, start_step, global_step, best, bad = 0, 0, 0, float("inf"), 0
     last = os.path.join(args.out, "last.pt")
     if os.path.exists(last):
         ck = torch.load(last, map_location=device, weights_only=False)
@@ -134,13 +148,14 @@ def main(argv=None):
         if ema is not None and ck.get("ema") is not None:
             ema.module.load_state_dict(ck["ema"])
         start_epoch, start_step, global_step, best = ck["epoch"], ck["step"], ck["global_step"], ck["best"]
+        bad = ck.get("bad_epochs", 0)
         print(f"resumed: epoch {start_epoch} step {start_step} best {best:.4f}", flush=True)
 
     def save(epoch, step, path=last):
         tmp = path + ".tmp"
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "scaler": scaler.state_dict(),
                     "ema": ema.module.state_dict() if ema is not None else None,
-                    "epoch": epoch, "step": step, "global_step": global_step, "best": best,
+                    "epoch": epoch, "step": step, "global_step": global_step, "best": best, "bad_epochs": bad,
                     "args": vars(args)}, tmp)
         os.replace(tmp, path)
 
@@ -149,7 +164,10 @@ def main(argv=None):
     log_path = os.path.join(args.out, "log.jsonl")
 
     for epoch in range(start_epoch, args.epochs):
-        idx = epoch_indices(tr_df, args.neg_ratio, args.seed, epoch)[: steps_per_epoch * args.bs]
+        if args.early_stop and bad >= args.early_stop:
+            print(f"early stop: no val improvement for {bad} epochs", flush=True)
+            break
+        idx = epoch_indices(tr_df, args.neg_ratio, args.seed, epoch, oversample)[: steps_per_epoch * args.bs]
         skip = start_step * args.bs if epoch == start_epoch else 0
         loader = DataLoader(Subset(tr_ds, idx[skip:]), batch_size=args.bs, shuffle=False,
                             num_workers=args.workers, pin_memory=amp, drop_last=True,
@@ -164,7 +182,7 @@ def main(argv=None):
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
                 logits = model(x)
-            loss = weighted_bce(logits.float(), y, weights)
+            loss = loss_fn(logits.float(), y, weights)
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
@@ -190,12 +208,14 @@ def main(argv=None):
         logits = predict(eval_model, va_loader, device, args.img_size, amp)
         probs = 1 / (1 + np.exp(-logits))
         m = summarize(va_ds.y, probs)
+        m.update({f"ap_{k}": v for k, v in per_class_ap(va_ds.y, probs).items()})
         m.update(epoch=epoch, global_step=global_step)
         print("VAL", json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in m.items()}), flush=True)
         with open(log_path, "a") as f:
             f.write(json.dumps(m) + "\n")
+        bad += 1
         if m["wlogloss"] < best:
-            best = m["wlogloss"]
+            best, bad = m["wlogloss"], 0
             torch.save({"model": eval_model.state_dict(), "args": vars(args), "val": m, "in_chans": in_chans},
                        os.path.join(args.out, "best.pt"))
             print(f"new best {best:.4f} -> best.pt", flush=True)

@@ -77,14 +77,33 @@ Her kesit, alt ve üst komşusuyla birlikte 9 kanal olarak (3 kesit × 3 pencere
     SETUP,
     FETCH,
     code("""
-!python -m ich.train_slice --data-root /content/data/images --meta /content/data/metadata.csv \\
-    --out {DRIVE_DIR}/stage1 --epochs 8 --bs 32 --workers 2
+# v1 (ilk koşu): STAGE1_OUT = 'stage1', EXTRA_ARGS = '--epochs 8'
+# v2 (T6): v1 epoch 2'den sonra ezberledi ve epidurali kaçırdı. Kısa program + stochastic depth
+#          + epidural kesitleri 3 kat + daha çok negatif (önsel kayması daha az).
+STAGE1_OUT = 'stage1_v2'
+EXTRA_ARGS = '--epochs 4 --drop-path 0.2 --class-oversample epidural:3 --neg-ratio 2 --early-stop 2'
+print('çıktı:', f'{DRIVE_DIR}/{STAGE1_OUT}', '|', EXTRA_ARGS)
 """),
     code("""
-import pandas as pd, matplotlib.pyplot as plt
-log = pd.read_json(f'{DRIVE_DIR}/stage1/log.jsonl', lines=True)
-display(log.round(4))
-log.plot(x='epoch', y='wlogloss', marker='o', title='Validation weighted log loss'); plt.show()
+!python -m ich.train_slice --data-root /content/data/images --meta /content/data/metadata.csv \\
+    --out {DRIVE_DIR}/{STAGE1_OUT} --bs 32 --workers 2 {EXTRA_ARGS}
+"""),
+    code("""
+# Val eğrileri: v1 ile karşılaştır. Seçim val'de yapılır (test'e bakılmaz):
+# wlogloss ve epidural AUC v1'in en iyi epoch'undan iyiyse notebook 3'te STAGE1_DIR = stage1_v2 kullan.
+import os, pandas as pd, matplotlib.pyplot as plt
+runs = {name: pd.read_json(f'{DRIVE_DIR}/{name}/log.jsonl', lines=True)
+        for name in dict.fromkeys(['stage1', STAGE1_OUT]) if os.path.exists(f'{DRIVE_DIR}/{name}/log.jsonl')}
+cols = ['epoch', 'wlogloss', 'auc_any', 'auc_epidural', 'ap_epidural']
+for name, log in runs.items():
+    print(name); display(log[[c for c in cols if c in log]].round(4))
+fig, ax = plt.subplots(1, 2, figsize=(11, 4))
+for name, log in runs.items():
+    ax[0].plot(log.epoch, log.wlogloss, marker='o', label=name)
+    ax[1].plot(log.epoch, log.auc_epidural, marker='o', label=name)
+ax[0].set_title('val weighted log loss (düşük iyi)'); ax[1].set_title('val epidural AUC')
+for a in ax: a.set_xlabel('epoch'); a.legend()
+plt.show()
 """),
 ]
 
@@ -157,6 +176,16 @@ display(Image(f'{STAGE2_DIR}/reliability_test.png'))
 # + dürüst örnek ızgarası: doğru, kaçırılan, epidural->subdural karışan ve yanlış alarm örnekleri.
 !python -m ich.xai --data-root /content/data/images --meta /content/data/metadata.csv --stage1 {STAGE1_DIR}/best.pt --stage2-dir {STAGE2_DIR} --out {STAGE2_DIR}/xai
 display(Image(f'{STAGE2_DIR}/xai/example_grid.png'))
+"""),
+    code("""
+# Aynı kontrol orta katmanda (stride 16, 24x24 harita). Son katman 12x12: kafatasına yapışık ince kanamada
+# (epidural/subdural) ısı kaba hücreler yüzünden kafa dışına taşabilir. Orada da "dışarıda" kalıyorsa
+# model gerçekten kafatası dışına (ör. saçlı deri şişliği) bakıyor demektir.
+!python -m ich.xai --data-root /content/data/images --meta /content/data/metadata.csv --stage1 {STAGE1_DIR}/best.pt --stage2-dir {STAGE2_DIR} --out {STAGE2_DIR}/xai_mid --layer mid
+import json, pandas as pd
+for name in ('xai', 'xai_mid'):
+    r = json.load(open(f'{STAGE2_DIR}/{name}/xai_report.json'))
+    print(name, r['layer']); display(pd.DataFrame({t: {k: v['median'] for k, v in d.items()} for t, d in r['energy_by_true_type'].items()}).round(3))
 """),
     code("""
 # Modeli ve demoyu Hugging Face'e yükle (ikisi de ÖZEL başlar; herkese açmak senin kararın)
