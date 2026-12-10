@@ -38,7 +38,8 @@ def majority_labels(reads: pd.DataFrame) -> pd.DataFrame:
     """reads.csv -> one row per scan (index = name like 'CQ500-CT-427'), 1 if >= 2 of 3 readers said yes."""
     out = pd.DataFrame({k: (sum(reads[f"R{r}:{c}"] for r in (1, 2, 3)) >= 2).astype(int).values
                         for k, c in READ_COLS.items()})
-    out.index = reads["Name"].values
+    name_col = next(c for c in reads.columns if c.strip().lower() == "name")   # the real file says "name"
+    out.index = reads[name_col].astype(str).str.strip().values
     return out
 
 

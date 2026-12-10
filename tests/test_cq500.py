@@ -20,7 +20,7 @@ def _reads(rows):
     cols = ["ICH", "IPH", "IVH", "SDH", "EDH", "SAH", "Fracture", "CalvarialFracture"]
     out = []
     for name, v in rows.items():
-        r = {"Name": name, "Category": "B1"}
+        r = {"name": name, "Category": "B1"}   # header as in the real reads.csv
         for i in (1, 2, 3):
             for c in cols:
                 r[f"R{i}:{c}"] = v.get(c, (0, 0, 0))[i - 1]
