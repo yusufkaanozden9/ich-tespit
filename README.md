@@ -73,7 +73,7 @@ epidural slices are also called subdural. Both bleeds lie against the skull. The
 It comes from a different country, with different scanners and protocols, and the model never saw any of it.
 Each scan was read by 3 radiologists, and the majority vote is the label. One series per scan is used: soft-tissue
 kernel, slice thickness closest to 5 mm. The thresholds are the RSNA ones, **not re-tuned on CQ500**.
-489 of 491 scans were evaluated: one download was corrupt, and one scan has no usable axial series.
+489 of 491 scans were evaluated: one archive is corrupt on the server, and one scan has no usable axial series.
 
 | scan level (stage 1 + 2) | positive scans | AUC [95% CI] | RSNA test scan AUC | sensitivity / specificity (F1 thresholds) |
 |---|---|---|---|---|
@@ -87,7 +87,21 @@ kernel, slice thickness closest to 5 mm. The thresholds are the RSNA ones, **not
 - **The model transfers well.** Bleed-vs-no-bleed AUC drops from 0.981 to 0.960. For reference, the CQ500 paper reported 0.94 for its own model, which was trained on ~300k head CTs from Indian hospitals. Training data and protocol differ, so this is context, not a head-to-head comparison.
 - **The thresholds transfer less well.** At the RSNA F1 threshold, "any" keeps 94% sensitivity, but specificity is 0.84: the model finds more false bleeds on these scanners. A site would need to re-check its operating point. That is normal for a medical model and is why the thresholds live in a separate file.
 - **Epidural looks excellent here (AUC 0.99), but with only 13 positive scans.** Scan-level detection of an epidural is easier than slice-level labelling, and the AP interval is wide (0.60-0.94).
-- **Shortcut check.** In scans without an epidural bleed, the epidural score separates scans with a skull fracture from those without one (AUC 0.82). Its median is 0.040 with a fracture vs 0.0015 without. This matches the heatmap finding: the epidural output reacts to trauma signs, not only to the bleed.
+- **Shortcut check: does a type's score react to skull fractures in scans without that bleed?**
+
+  | score | AUC for fracture, scans without this type (n fractures) | scans with no bleed at all (n = 4) |
+  |---|---|---|
+  | epidural | **0.82** (23) | **0.91** |
+  | subdural | 0.80 (24) | 0.81 |
+  | intraparenchymal | 0.78 (12) | 0.79 |
+  | subarachnoid | 0.74 (25) | 0.73 |
+  | intraventricular | 0.61 (33) | 0.66 |
+
+  Every type's score rises with a fracture, not only the epidural one. So the model reacts to trauma in general. Possible
+  reasons: real trauma signs, or small bleeds the readers did not label. Epidural reacts the most, but only slightly
+  more than subdural, and only 4 fractures occur in scans with no bleed. This supports the heatmap finding without
+  proving it. The heatmaps remain the main evidence for the epidural shortcut, and the v3 experiment (training with
+  the outside of the skull blanked) tests it directly.
 
 ## What went wrong, and what I changed
 
