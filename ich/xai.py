@@ -133,11 +133,20 @@ def load_inputs(meta: pd.DataFrame, data_root: str, keys: list[tuple[str, str]],
 
 # ---------------------------------------------------------------- main checks
 
-def run(pred_obj, meta, data_root, preds: pd.DataFrame, th: list[float], n: int = 500,
-        n_random: int = 60, seed: int = 0, layer: str = "last") -> tuple[dict, list]:
+def sample_rows(preds: pd.DataFrame, n_per_type: int, seed: int = 0) -> np.ndarray:
+    """Up to n_per_type bleeding slices per subtype (union, sorted). Stratified so rare types
+    (epidural: ~1% of bleeding slices) get enough slices for a stable estimate."""
     rng = np.random.default_rng(seed)
-    pos_rows = np.flatnonzero(preds["any"].values == 1)
-    rows = rng.choice(pos_rows, min(n, len(pos_rows)), replace=False)
+    rows = set()
+    for l in LABELS[1:]:
+        idx = np.flatnonzero(preds[l].values == 1)
+        rows.update(rng.choice(idx, min(n_per_type, len(idx)), replace=False).tolist())
+    return np.array(sorted(rows), dtype=int)
+
+
+def run(pred_obj, meta, data_root, preds: pd.DataFrame, th: list[float], n_per_type: int = 80,
+        n_random: int = 60, seed: int = 0, layer: str = "last") -> tuple[dict, list]:
+    rows = sample_rows(preds, n_per_type, seed)
     keys = [(preds.series_id.iat[i], str(preds.stem.iat[i])) for i in rows]
     xs = load_inputs(meta, data_root, keys, pred_obj.context)
     rand_model = randomized_copy(pred_obj.s1)
@@ -154,6 +163,12 @@ def run(pred_obj, meta, data_root, preds: pd.DataFrame, th: list[float], n: int 
             cams[j] = pred_obj.gradcam(x, j, layer=layer)
             e = energy_fractions(cams[j], masks)
             if e is not None:
+                # area share of each region: what a map spread evenly over the image would get.
+                # lift = energy / area; > 1 means the map prefers that region beyond its size.
+                for r, m in masks.items():
+                    a = float(m.mean())
+                    e[f"area_{r}"] = a
+                    e[f"lift_{r}"] = e[r] / a if a > 0 else float("nan")
                 per_class[LABELS[j]].append(e)
         if k < n_random and true:
             j = true[0]
@@ -168,7 +183,7 @@ def run(pred_obj, meta, data_root, preds: pd.DataFrame, th: list[float], n: int 
     energy = {}
     for l, es in per_class.items():
         if es:
-            energy[l] = {r: summ([e[r] for e in es]) for r in ("intracranial", "bone", "outside")}
+            energy[l] = {r: summ([e[r] for e in es]) for r in es[0]}
     report = {
         "layer": layer, "n_slices": int(len(rows)),
         "energy_by_true_type": energy,
@@ -177,6 +192,8 @@ def run(pred_obj, meta, data_root, preds: pd.DataFrame, th: list[float], n: int 
         "how_to_read": {
             "energy": "share of CAM mass per region; a faithful bleed detector puts most of it intracranially "
                       "(subdural/epidural also hug the bone edge)",
+            "area/lift": "area_* = region share of the image (chance level for a flat map); "
+                         "lift_* = energy / area, > 1 = the map prefers that region",
             "randomization_spearman": "low (<0.3) = the map depends on the trained weights, as it should",
             "between_type_spearman": "lower = per-type maps point at different places",
         },
@@ -234,7 +251,7 @@ def main(argv=None):
     ap.add_argument("--stage1", required=True)
     ap.add_argument("--stage2-dir", required=True, help="folder with seq_best.pt, thresholds.json, test_predictions.csv")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--n", type=int, default=500)
+    ap.add_argument("--n-per-type", type=int, default=80, help="bleeding slices sampled per subtype")
     ap.add_argument("--n-random", type=int, default=60)
     ap.add_argument("--layer", default="last", choices=["last", "mid"])
     ap.add_argument("--seed", type=int, default=0)
@@ -249,7 +266,7 @@ def main(argv=None):
     th = load_thresholds(th_path)["slice"]["f1"] if os.path.exists(th_path) else [0.5] * len(LABELS)
     preds = pd.read_csv(os.path.join(a.stage2_dir, "test_predictions.csv"), dtype={"stem": str})
     meta = pd.read_csv(a.meta, dtype={"stem": str})
-    report, _ = run(pred_obj, meta, a.data_root, preds, th, a.n, a.n_random, a.seed, a.layer)
+    report, _ = run(pred_obj, meta, a.data_root, preds, th, a.n_per_type, a.n_random, a.seed, a.layer)
     with open(os.path.join(a.out, "xai_report.json"), "w") as f:
         json.dump(report, f, indent=2)
     ex = example_grid(pred_obj, meta, a.data_root, preds, th, os.path.join(a.out, "example_grid.png"),

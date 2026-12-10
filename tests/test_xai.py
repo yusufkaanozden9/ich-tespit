@@ -120,11 +120,23 @@ def test_xai_cli_end_to_end(tmp_path):
     torch.save({"model": SeqModel(pr.s1.feat_dim, hidden=8).state_dict(), "in_dim": pr.s1.feat_dim, "hidden": 8},
                s2dir / "seq_best.pt")
     xai.main(["--data-root", root, "--meta", str(tmp_path / "meta.csv"), "--stage1", str(tmp_path / "best.pt"),
-              "--stage2-dir", str(s2dir), "--out", str(tmp_path / "xai"), "--n", "10", "--n-random", "3",
+              "--stage2-dir", str(s2dir), "--out", str(tmp_path / "xai"), "--n-per-type", "10", "--n-random", "3",
               "--device", "cpu"])
     rep = json.load(open(tmp_path / "xai" / "xai_report.json"))
     assert rep["n_slices"] == 4 and rep["randomization_spearman"]["n"] >= 1
     assert "subdural" in rep["energy_by_true_type"]
     e = rep["energy_by_true_type"]["subdural"]
     assert sum(e[r]["mean"] for r in ("intracranial", "bone", "outside")) == pytest.approx(1.0, abs=1e-6)
+    assert e["area_intracranial"]["mean"] > 0 and e["lift_intracranial"]["n"] == e["intracranial"]["n"]
     assert (tmp_path / "xai" / "example_grid.png").exists()
+
+
+def test_sample_rows_stratified():
+    import pandas as pd
+    from ich.config import LABELS
+    y = np.zeros((1000, 6), int)
+    y[:600, 0] = 1; y[:5, 1] = 1; y[5:600, 5] = 1
+    preds = pd.DataFrame(y, columns=LABELS)
+    rows = xai.sample_rows(preds, 50, seed=1)
+    assert set(range(5)) <= set(rows)                  # every rare-type slice kept
+    assert len(rows) == 55 and (preds["any"].values[rows] == 1).all()

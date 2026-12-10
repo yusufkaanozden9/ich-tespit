@@ -185,13 +185,17 @@ display(Image(f'{STAGE2_DIR}/xai/example_grid.png'))
 import json, pandas as pd
 for name in ('xai', 'xai_mid'):
     r = json.load(open(f'{STAGE2_DIR}/{name}/xai_report.json'))
-    print(name, r['layer']); display(pd.DataFrame({t: {k: v['median'] for k, v in d.items()} for t, d in r['energy_by_true_type'].items()}).round(3))
+    t = pd.DataFrame({t: {k: v['median'] for k, v in d.items()} for t, d in r['energy_by_true_type'].items()})
+    t.loc['n'] = [d['intracranial']['n'] for d in r['energy_by_true_type'].values()]
+    # lift > 1: harita o bölgeyi alanından fazla seviyor. area_*: düz (bilgisiz) bir haritanın alacağı pay.
+    print(name, r['layer']); display(t.loc[['n', 'intracranial', 'area_intracranial', 'lift_intracranial',
+                                            'outside', 'area_outside', 'lift_outside']].round(3))
 """),
     code("""
-# Modeli ve demoyu Hugging Face'e yükle (ikisi de ÖZEL başlar; herkese açmak senin kararın)
+# Modeli Hugging Face'e yükle (ÖZEL model reposu; herkese açmak senin kararın)
 from huggingface_hub import HfApi
 api = HfApi()
-MODEL_REPO, SPACE = f'{HF_USER}/ich-detector', f'{HF_USER}/ich-detector-demo'
+MODEL_REPO = f'{HF_USER}/ich-detector'
 api.create_repo(MODEL_REPO, private=True, exist_ok=True)
 files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
          ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png',
@@ -199,19 +203,21 @@ files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
 for f in files:
     if os.path.exists(f):
         api.upload_file(path_or_fileobj=f, path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)
-api.create_repo(SPACE, repo_type='space', space_sdk='gradio', private=True, exist_ok=True)
-api.upload_folder(folder_path='app', repo_id=SPACE, repo_type='space')
-api.upload_folder(folder_path='ich', path_in_repo='ich', repo_id=SPACE, repo_type='space',
-                  ignore_patterns=['__pycache__/*'])
-api.add_space_variable(SPACE, 'ICH_MODEL_REPO', MODEL_REPO)
-# Space'in özel model reposunu okuyabilmesi için token. Güvenlik: Secrets'a ayrıca SADECE OKUMA yetkili
-# bir token ekle (HF_READ_TOKEN); yoksa write token kullanılır.
-try:
-    read_tok = userdata.get('HF_READ_TOKEN')
-except Exception:
-    read_tok = None
-api.add_space_secret(SPACE, 'HF_TOKEN', read_tok or os.environ['HF_TOKEN'])
-print('Demo:', f'https://huggingface.co/spaces/{SPACE}')
+print('Model:', f'https://huggingface.co/{MODEL_REPO}')
+"""),
+    md("""
+## Demo (Colab içinde, ücretsiz)
+
+HF'de Gradio Space artık ücretli (PRO). Demo bu yüzden Colab'da çalışır: aşağıdaki hücre bir `https://….gradio.live`
+linki yazdırır (72 saat geçerli, Colab oturumu açık kaldıkça çalışır). Kimliksizleştirilmiş bir kafa BT serisinin DICOM
+dosyalarını yükle. Durdurmak için hücreyi durdur.
+"""),
+    code("""
+%pip install -q gradio
+os.environ.update(ICH_STAGE1=f'{STAGE1_DIR}/best.pt', ICH_STAGE2=f'{STAGE2_DIR}/seq_best.pt',
+                  ICH_THRESHOLDS=f'{STAGE2_DIR}/thresholds.json', ICH_CALIBRATION=f'{STAGE2_DIR}/calibration.json',
+                  ICH_SHARE='1', PYTHONPATH='/content/ich-tespit')
+!python app/app.py
 """),
 ]
 

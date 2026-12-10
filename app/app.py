@@ -158,4 +158,5 @@ with gr.Blocks(title="Intracranial Hemorrhage Detection") as demo:
     cls.input(on_class, [cls, slider, state], [img, slice_probs])
 
 if __name__ == "__main__":
-    demo.launch()
+    # ICH_SHARE=1: public gradio.live link (e.g. when run from a Colab notebook)
+    demo.launch(share=os.environ.get("ICH_SHARE") == "1")

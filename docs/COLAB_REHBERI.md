@@ -31,8 +31,9 @@ Her adım Google Colab'da çalışır. Senin bilgisayarında hiçbir şey çalı
 ## 3. Aşama 2 + test + demo: `03_stage2_eval_demo.ipynb`
 - Çalışma zamanı: **T4 GPU**. Toplam ~40 dk.
 - Test sonuç tablosu ve Grad-CAM örnekleri (`MyDrive/ich/gradcam_examples.png`) çıkar.
-- Son hücre modeli `<kullanıcı>/ich-detector` reposuna, demoyu `<kullanıcı>/ich-detector-demo` Space'ine yükler.
-  İkisi de **özel** başlar. Portföyde göstermek için Space'i HF ayarlarından *Public* yapabilirsin.
+- Modeli `<kullanıcı>/ich-detector` reposuna yükler (**özel** başlar).
+- Son hücre demoyu Colab içinde açar ve bir `gradio.live` linki verir. HF'de Gradio Space barındırmak artık PRO
+  üyelik istiyor (402 hatası), bu yüzden Space kullanılmıyor.
 
 ## 4. Portföy için son dokunuşlar
 - `test_report.json`'daki sayıları README'deki sonuç tablosuna yaz.
