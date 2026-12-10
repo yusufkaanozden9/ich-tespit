@@ -32,7 +32,7 @@ from .report import full_report, headline
 
 
 def sigmoid(x):
-    return 1 / (1 + np.exp(-x))
+    return 1 / (1 + np.exp(-np.clip(x, -60, 60)))   # clip: no overflow warning, same result
 
 
 @torch.no_grad()

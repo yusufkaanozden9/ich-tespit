@@ -206,7 +206,7 @@ def main(argv=None):
         # ---------------- validate (EMA weights if enabled)
         eval_model = ema.module if ema is not None else model
         logits = predict(eval_model, va_loader, device, args.img_size, amp)
-        probs = 1 / (1 + np.exp(-logits))
+        probs = 1 / (1 + np.exp(-np.clip(logits, -60, 60)))
         m = summarize(va_ds.y, probs)
         m.update({f"ap_{k}": v for k, v in per_class_ap(va_ds.y, probs).items()})
         m.update(epoch=epoch, global_step=global_step)

@@ -43,20 +43,64 @@ per-slice probabilities · scan-level result · Grad-CAM heatmaps · Gradio demo
 
 ## Results
 
-Test split: 15% of patients, never used for training or model selection.
-
-Test set: 111,156 slices, 3,201 scans, 1,267 of them with hemorrhage.
+Test split: 15% of patients (111,156 slices, 3,201 scans, 1,267 with hemorrhage). It was never used for training,
+for model selection or for tuning thresholds. Reported model: stage 1 **v2**, chosen over v1 on the validation split
+(see below). Brackets: 95% patient-level bootstrap intervals.
 
 | | weighted log loss ↓ | AUC any | AUC EDH | AUC IPH | AUC IVH | AUC SAH | AUC SDH | scan-level AUC any |
 |---|---|---|---|---|---|---|---|---|
-| Stage 1 (2.5D CNN) | 0.0738 | 0.983 | 0.970 | 0.990 | 0.996 | 0.974 | 0.974 | 0.983 |
-| Stage 1 + 2 (BiGRU) | **0.0595** | 0.986 | 0.973 | 0.991 | 0.996 | 0.979 | 0.979 | 0.983 |
+| Stage 1 (2.5D CNN) | 0.0714 | 0.983 | 0.965 | 0.990 | 0.996 | 0.974 | 0.974 | 0.980 |
+| Stage 1 + 2 (BiGRU) | **0.0597** | 0.986 | 0.964 | 0.991 | 0.997 | 0.980 | 0.980 | 0.981 |
 
-What these numbers hide, and the next steps (see [`docs/plans`](docs/plans)):
-- **Epidural is the weak class.** Its slice-level average precision is 0.27, despite an AUC of 0.97, because only 0.4% of slices are epidural. The model often reads epidural as subdural. Both bleeds lie against the skull.
-- **Stage 1 overfits after epoch 2.** Validation log loss rises from 0.080 to 0.097 by epoch 8. The best checkpoint is used, but a shorter, more regularized run should do better.
-- **Fixed thresholds are too strict for multi-label output.** At 0.5, the model predicts 1.08 subtypes per bleeding slice against 1.37 true. Thresholds tuned per class on held-out data are the next step.
-- Stage 2 is well calibrated (ECE 0.006 for "any"). Stage 1 over-predicts because of balanced sampling.
+Decisions use one threshold per class, tuned for best F1 on a held-out part of validation. A second "high
+sensitivity" operating point (any ≥ 0.95, subtypes ≥ 0.80) is used by the demo for screening.
+
+| Stage 1 + 2, per slice | AP | F1 | sensitivity | specificity |
+|---|---|---|---|---|
+| any | 0.934 [0.925-0.941] | 0.853 | 0.892 | 0.969 |
+| epidural | 0.246 [0.126-0.373] | 0.241 | 0.354 | 0.993 |
+| intraparenchymal | 0.899 [0.883-0.913] | 0.826 | 0.818 | 0.993 |
+| intraventricular | 0.936 [0.922-0.947] | 0.866 | 0.858 | 0.996 |
+| subarachnoid | 0.778 [0.746-0.809] | 0.689 | 0.754 | 0.980 |
+| subdural | 0.821 [0.794-0.846] | 0.743 | 0.804 | 0.977 |
+
+**Epidural is the weak class.** AUC 0.96 looks good, but AP is 0.25: only 0.4% of slices are epidural, and 54% of
+epidural slices are also called subdural. Both bleeds lie against the skull. The heatmap check below suggests why.
+
+## What went wrong, and what I changed
+
+| Finding (v1) | Fix | Effect |
+|---|---|---|
+| A threshold of 0.5 on every class predicted 1.08 subtypes per bleeding slice (true: 1.37). All subtypes were found in only 47% of multi-bleed slices. | Per-class thresholds tuned on held-out validation data, plus the hierarchy rule `p(any) ≥ max p(subtype)`. | 1.31 subtypes predicted; all subtypes found in 60% of multi-bleed slices. Epidural sensitivity 0.13 → 0.35. |
+| Stage 1 overfit after epoch 2: validation loss 0.080 → 0.097 by epoch 8, and epidural AUC fell from 0.956 to 0.893. | v2: 4-epoch cosine schedule, stochastic depth 0.2, epidural slices shown 3× per epoch, more negatives per epoch. | Stage-1 validation loss 0.0802 → 0.0779, test 0.0738 → 0.0714. The final two-stage result did not change (0.0595 vs 0.0597): stage 2 had already corrected most of it. Oversampling did **not** help epidural. |
+| Stage 1 over-predicts (balanced sampling shifts its prior). | Calibration step on held-out data (Platt scaling, kept only if it helps). Prior-shift correction checked. | Stage 2 is already well calibrated, so calibration is switched off for it (`calibration: none`). |
+| The demo fed DICOM images with the window channels in the opposite order from training. | `Predictor.model_inputs()` and a regression test. | The demo now sees exactly what the model was trained on. |
+| Loading stage-1 features re-read the whole file for every scan (quadratic), which stalled the evaluation on Google Drive. | Each array is read once. | Seconds instead of a stall. |
+
+## Are the heatmaps faithful?
+
+Grad-CAM pictures are easy to over-read, so I measured them instead. For 397 test slices (up to 80 per subtype),
+each true subtype's Grad-CAM (last layer) was split into three regions found from Hounsfield units: inside the skull,
+bone, and outside the skull. Each region's share of the heat is divided by its share of the image area.
+This ratio is the **lift**: 1 is what a flat, uninformative map would get.
+
+| | n | heat inside skull | lift inside | lift outside |
+|---|---|---|---|---|
+| intraparenchymal | 103 | 85% | **3.1** | 0.11 |
+| intraventricular | 81 | 93% | **3.2** | 0.06 |
+| subarachnoid | 96 | 77% | **2.9** | 0.20 |
+| subdural | 91 | 64% | **2.3** | 0.33 (bone 1.5) |
+| epidural | 52 | 15% | **0.56** | **1.11** |
+
+- For four subtypes the maps clearly favour the inside of the skull. Subdural maps also favour the bone edge, which is where a subdural lies.
+- **Epidural maps favour the area outside the skull.** Coarse resolution does not explain this, because subdural bleeds sit in the same place and their maps stay inside. A likely explanation: epidural bleeds follow trauma, and scalp swelling outside the skull is a strong correlated sign. The model seems to use it as a shortcut. This matches the weak epidural AP and the epidural → subdural confusion.
+- **Sanity checks.**
+  - Re-initialising the last two backbone stages changes the maps completely (Spearman 0.07), so they depend on what was learned (Adebayo et al., 2018).
+  - For slices with two subtypes, the per-type maps differ (Spearman 0.35).
+- Mid-layer maps (stride 16) were near-flat for every subtype (lift 1.2-1.6), so they are not useful for this check.
+
+This is a heuristic test. The region masks come from thresholds, and heat is not proof of reasoning. It still turned a
+pretty picture into a number, and it found a problem that the AUC hides.
 
 ## Run it (Colab)
 
@@ -78,11 +122,15 @@ ich/
   meta.py        labels, slice order, patient-level split
   dataset.py     2.5D slice dataset, balanced epoch sampler, series dataset for stage 2
   augment.py     batched GPU augmentation
-  model.py       SliceModel (timm backbone), SeqModel (BiGRU), weighted BCE
+  model.py       SliceModel (timm backbone), SeqModel (BiGRU), weighted BCE / asymmetric loss
   train_slice.py stage 1 training (AMP, EMA, cosine LR, mid-epoch resume)
   extract.py     per-slice embeddings + logits
-  train_seq.py   stage 2 training + final test report
-  inference.py   DICOM loading, prediction, Grad-CAM
+  train_seq.py   stage 2 training (or --eval-only), thresholds, calibration, final test report
+  decision.py    per-class thresholds, operating points, hierarchy rule
+  calibration.py reliability, ECE, prior shift, cross-fitted Platt scaling
+  report.py      full test report with patient-level bootstrap intervals
+  xai.py         Grad-CAM faithfulness checks (region lift, randomization test) + example grid
+  inference.py   DICOM loading, prediction, Grad-CAM / HiResCAM
 app/app.py       Gradio demo (run from notebook 3; ICH_SHARE=1 gives a public link)
 tests/           pytest suite (synthetic CT, DICOM, resume and end-to-end checks)
 ```

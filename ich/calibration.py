@@ -21,7 +21,7 @@ def _logit(p, eps=1e-6):
 
 
 def _sigmoid(z):
-    return 1 / (1 + np.exp(-np.asarray(z, np.float64)))
+    return 1 / (1 + np.exp(-np.clip(np.asarray(z, np.float64), -60, 60)))
 
 
 def reliability_curve(y, p, n_bins: int = 15):

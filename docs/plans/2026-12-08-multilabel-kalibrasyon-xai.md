@@ -214,3 +214,13 @@ Yeni bayraklar. Varsayılanları mevcut davranış olmalı ki eski komut aynı s
   - XAI (son katman): IPH/IVH/SAH ısısı kafa içinde (medyan %77–90). EDH'de medyan %89'u kafa dışında (n=9). SDH'de %26'sı dışarıda.
     Rastgeleleştirme Spearman ≈ 0, yani test geçti. Orta katmanla tekrar kontrol notebook 3'e eklendi.
 - T6 kodu hazır: `--drop-path`, `--class-oversample`, `--loss asl`, `--early-stop`, val log'unda `ap_*`. Notebook 2 v2 için ayarlı.
+
+## Durum (2026-12-11)
+
+- T6 tamamlandı. v2 val'de seçildi (wlogloss 0.0779 < 0.0802). Testte aşama 1 0.0714, aşama 1+2 0.0597 (v1 0.0595). EDH değişmedi.
+- XAI kesinleşti (son katman, kategori başına 80'e kadar kesit, lift = ısı payı / alan payı):
+  - IPH/IVH/SAH/SDH kafa içi lift 2.3–3.2.
+  - **EDH kafa içi 0.56, dışı 1.11.** Kafatası dışına bakıyor, büyük olasılıkla saçlı deri şişliği kısayolu.
+  - Orta katman haritaları neredeyse düz, bu kontrol için işe yaramıyor.
+- HF Gradio Space PRO istiyor (402). Demo Colab'da `gradio.live` ile çalışıyor.
+- T8 README bölümleri yazıldı. Kalan: T5 (opsiyonel), T7 (CQ500 dış doğrulama, opsiyonel).
