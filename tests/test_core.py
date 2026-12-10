@@ -1,4 +1,6 @@
 import math
+
+import cv2
 import os
 import tarfile
 
@@ -223,3 +225,23 @@ def test_weighted_asl():
     assert torch.allclose(weighted_asl(logits, y, w, 0.0, 0.0, 0.0), weighted_bce(logits, y, w), atol=1e-5)
     # easy negatives below the clip give no loss
     assert weighted_asl(torch.full((2, 6), -5.0), torch.zeros(2, 6), w).item() == 0.0
+
+
+def test_mask_outside_skull_augmentation(tmp_path):
+    from ich.dataset import inside_skull
+    from ich.windowing import preprocess_series
+    from tests.conftest import fake_ct
+    hus = [s.astype(np.float32) - 1024 for s in fake_ct(np.random.default_rng(0), n=5, size=128)]
+    imgs = preprocess_series(hus, size=64)
+    os.makedirs(tmp_path / "S0")
+    rows = []
+    for r, im in enumerate(imgs):
+        im = im.copy(); im[:3, :3] = 200                      # bright "scalp" blob outside the skull
+        cv2.imwrite(str(tmp_path / "S0" / f"IM{r}.jpg"), im, [cv2.IMWRITE_JPEG_QUALITY, 100])
+        rows.append(["P0", "S0", f"IM{r}", r, 5, "train", *[0] * 6])
+    df = pd.DataFrame(rows, columns=["patient_id", "series_id", "stem", "rank", "n_slices", "split", *LABELS])
+    plain = SliceDataset(df, str(tmp_path), 1)[2][0].numpy()
+    masked = SliceDataset(df, str(tmp_path), 1, mask_outside=1.0)[2][0].numpy()
+    assert plain[:, 0, 0].max() > 100 and masked[:, 0, 0].max() == 0          # outside blanked
+    assert np.array_equal(plain[:, 32, 32], masked[:, 32, 32])                 # brain untouched
+    assert inside_skull(np.zeros((64, 64), np.uint8)) is None                  # open ring: no mask

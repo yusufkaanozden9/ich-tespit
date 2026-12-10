@@ -78,10 +78,12 @@ Her kesit, alt ve üst komşusuyla birlikte 9 kanal olarak (3 kesit × 3 pencere
     FETCH,
     code("""
 # v1 (ilk koşu): STAGE1_OUT = 'stage1', EXTRA_ARGS = '--epochs 8'
-# v2 (T6): v1 epoch 2'den sonra ezberledi ve epidurali kaçırdı. Kısa program + stochastic depth
-#          + epidural kesitleri 3 kat + daha çok negatif (önsel kayması daha az).
-STAGE1_OUT = 'stage1_v2'
-EXTRA_ARGS = '--epochs 4 --drop-path 0.2 --class-oversample epidural:3 --neg-ratio 2 --early-stop 2'
+# v2 (T6): kısa program + stochastic depth + epidural 3 kat + daha çok negatif:
+#     '--epochs 4 --drop-path 0.2 --class-oversample epidural:3 --neg-ratio 2 --early-stop 2'
+# v3: v2 ile aynı + örneklerin yarısında kafatası dışı silinir. XAI, epidural haritasının kafatası
+#     dışına baktığını gösterdi (saçlı deri şişliği kısayolu). Tek fark bu, karşılaştırma temiz kalır.
+STAGE1_OUT = 'stage1_v3'
+EXTRA_ARGS = '--epochs 4 --drop-path 0.2 --class-oversample epidural:3 --neg-ratio 2 --early-stop 2 --mask-outside 0.5'
 print('çıktı:', f'{DRIVE_DIR}/{STAGE1_OUT}', '|', EXTRA_ARGS)
 """),
     code("""
@@ -89,11 +91,10 @@ print('çıktı:', f'{DRIVE_DIR}/{STAGE1_OUT}', '|', EXTRA_ARGS)
     --out {DRIVE_DIR}/{STAGE1_OUT} --bs 32 --workers 2 {EXTRA_ARGS}
 """),
     code("""
-# Val eğrileri: v1 ile karşılaştır. Seçim val'de yapılır (test'e bakılmaz):
-# wlogloss ve epidural AUC v1'in en iyi epoch'undan iyiyse notebook 3'te STAGE1_DIR = stage1_v2 kullan.
+# Val eğrileri: tüm koşuları karşılaştır. Seçim val'de yapılır (test'e bakılmaz).
 import os, pandas as pd, matplotlib.pyplot as plt
 runs = {name: pd.read_json(f'{DRIVE_DIR}/{name}/log.jsonl', lines=True)
-        for name in dict.fromkeys(['stage1', STAGE1_OUT]) if os.path.exists(f'{DRIVE_DIR}/{name}/log.jsonl')}
+        for name in dict.fromkeys(['stage1', 'stage1_v2', 'stage1_v3', STAGE1_OUT]) if os.path.exists(f'{DRIVE_DIR}/{name}/log.jsonl')}
 cols = ['epoch', 'wlogloss', 'auc_any', 'auc_epidural', 'ap_epidural']
 for name, log in runs.items():
     print(name); display(log[[c for c in cols if c in log]].round(4))
@@ -122,9 +123,11 @@ nb3 = [
 """),
     SETUP,
     code("""
-# Hangi model? v2 (T6) val'de daha iyi çıktı: stage1_v2 / stage2_v2. İlk eğitime dönmek için: stage1 / stage2.
-STAGE1_DIR = f'{DRIVE_DIR}/stage1_v2'
-STAGE2_DIR = f'{DRIVE_DIR}/stage2_v2'
+# Hangi model? VERSION = 'v2' (şu anki rapor), 'v3' (kafatası dışı maskeli deney), '' (ilk eğitim, v1)
+VERSION = 'v2'
+STAGE1_DIR = f'{DRIVE_DIR}/stage1' + (f'_{VERSION}' if VERSION else '')
+STAGE2_DIR = f'{DRIVE_DIR}/stage2' + (f'_{VERSION}' if VERSION else '')
+print('aşama 1:', STAGE1_DIR, '| aşama 2:', STAGE2_DIR)
 REUSE_STAGE2 = True   # seq_best.pt varsa yeniden eğitme, sadece eşik/kalibrasyon/rapor
 os.makedirs(STAGE2_DIR, exist_ok=True)
 """),

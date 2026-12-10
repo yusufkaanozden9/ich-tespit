@@ -53,6 +53,8 @@ def get_args(argv=None):
     p.add_argument("--drop-path", type=float, default=0.0, help="stochastic depth rate in the backbone")
     p.add_argument("--class-oversample", default="", help='e.g. "epidural:3": that subtype\'s slices k x per epoch')
     p.add_argument("--loss", choices=["bce", "asl"], default="bce")
+    p.add_argument("--mask-outside", type=float, default=0.0,
+                   help="probability of blanking everything outside the skull in a training sample")
     p.add_argument("--early-stop", type=int, default=0, help="stop after N epochs without val improvement (0 = off)")
     p.add_argument("--max-steps", type=int, default=0, help="debug: stop after N steps")
     p.add_argument("--limit-series", type=int, default=0, help="debug: use N series per split")
@@ -119,7 +121,7 @@ def main(argv=None):
 
     tr_df, va_df = load_splits(args)
     print(f"train slices {len(tr_df)} (pos {int(tr_df['any'].sum())}), val slices {len(va_df)}", flush=True)
-    tr_ds = SliceDataset(tr_df, args.data_root, args.context)
+    tr_ds = SliceDataset(tr_df, args.data_root, args.context, mask_outside=args.mask_outside)
     va_ds = SliceDataset(va_df, args.data_root, args.context)
     in_chans = 3 * (2 * args.context + 1)
 

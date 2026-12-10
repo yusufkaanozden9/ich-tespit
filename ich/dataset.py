@@ -18,7 +18,22 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
-from .config import LABELS
+from .config import LABELS, WINDOWS
+from .windowing import apply_window
+
+# bone-window pixel value of 300 HU (stored images: channel 2 = bone window; model order: channel 0)
+_BONE_U8 = int(apply_window(np.array([300.0]), *WINDOWS[2])[0])
+
+
+def inside_skull(bone_u8: np.ndarray) -> np.ndarray | None:
+    """Bone-window slice (uint8) -> mask of the skull and everything it encloses.
+    None when the skull ring is open in this slice (skull base, vertex)."""
+    from scipy import ndimage
+    bone = ndimage.binary_closing(bone_u8 > _BONE_U8, iterations=2)
+    filled = ndimage.binary_fill_holes(bone)
+    if (filled & ~bone).mean() < 0.05:
+        return None
+    return filled
 
 
 def filter_available(df: pd.DataFrame, image_root: str) -> pd.DataFrame:
@@ -34,8 +49,11 @@ def filter_available(df: pd.DataFrame, image_root: str) -> pd.DataFrame:
 
 
 class SliceDataset(Dataset):
-    def __init__(self, df: pd.DataFrame, image_root: str, context: int = 1):
+    def __init__(self, df: pd.DataFrame, image_root: str, context: int = 1, mask_outside: float = 0.0):
+        """mask_outside: probability of blanking everything outside the skull (training-time
+        augmentation against shortcuts such as scalp swelling; see xai.py)."""
         self.df = df.reset_index(drop=True)
+        self.mask_outside = mask_outside
         self.root = image_root
         self.context = context
         # stems of each series in order, to find neighbours by rank
@@ -62,6 +80,10 @@ class SliceDataset(Dataset):
         stems = self.series_stems[sid]
         idx = [min(max(r + d, 0), len(stems) - 1) for d in range(-self.context, self.context + 1)]
         x = np.concatenate([self._load(sid, stems[j]) for j in idx], axis=2)  # H, W, C
+        if self.mask_outside and np.random.random() < self.mask_outside:
+            m = inside_skull(x[..., 3 * self.context])          # bone window of the centre slice
+            if m is not None:
+                x = x * m[..., None].astype(np.uint8)           # outside -> 0 (air) in every window
         x = torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))
         return x, torch.from_numpy(self.y[i])
 
