@@ -94,4 +94,11 @@ def test_run_resume_and_report(tmp_path, monkeypatch):
     assert rep["n_scans"] == 3 and rep["n_failed"] == 1 and rep["failed"][0][0] == "CQ500-CT-3"
     assert set(rep["stage2"]["auc"]) == {"any", "subdural"} and "ci95" in rep["stage2"]
     assert "recall" in rep["stage2"]["at_rsna_thresholds"]["f1"]["any"]
-    assert rep["epidural_score_vs_fracture_without_edh"]["n_fracture"] == 1
+    fr = rep["fracture_response"]
+    assert fr["epidural"]["neg_for_type"]["n_fracture"] == 1 and fr["epidural"]["no_bleed"]["n"] == 2
+
+    # a failed scan is retried on the next run; the report keeps its latest row
+    (srv / "CQ500-CT-3.zip").write_bytes((srv / "CQ500-CT-2.zip").read_bytes())
+    pred = cq500.run(pr, out, work, limit=4, prefetch=2)
+    rep = cq500.report(pred, labels, th, n_boot=0)
+    assert len(pred) == 5 and rep["n_scans"] == 4 and rep["n_failed"] == 0

@@ -136,7 +136,10 @@ def run(pred_obj, out: str, work: str, limit: int = 0, base: str = BASE, prefetc
     """Resumable: one row per scan appended to <out>/predictions.csv; finished scans are skipped."""
     os.makedirs(out, exist_ok=True); os.makedirs(work, exist_ok=True)
     csv = os.path.join(out, "predictions.csv")
-    done = set(pd.read_csv(csv)["name"]) if os.path.exists(csv) else set()
+    done = set()
+    if os.path.exists(csv):                      # failed scans (no prediction) are retried
+        prev = pd.read_csv(csv).drop_duplicates("name", keep="last")
+        done = set(prev.loc[prev["p_any"].notna(), "name"])
     todo = [n for n in scan_names(limit) if n not in done]
     print(f"CQ500: {len(done)} done, {len(todo)} to go", flush=True)
     with cf.ThreadPoolExecutor(prefetch) as pool:
@@ -168,6 +171,7 @@ def report(pred: pd.DataFrame, labels: pd.DataFrame, th: dict | None = None, n_b
     """Scan-level AUC / AP (+ bootstrap CI), and sensitivity/specificity at the RSNA thresholds."""
     from sklearn.metrics import average_precision_score, roc_auc_score
     from .metrics import bootstrap_ci, multilabel_report
+    pred = pred.drop_duplicates("name", keep="last")       # a retried scan keeps its latest row
     ok = pred[pred["p_any"].notna()] if "p_any" in pred else pred.iloc[:0]
     ok = ok[ok["name"].isin(labels.index)]
     y = labels.loc[ok["name"], LABELS].values
@@ -188,18 +192,32 @@ def report(pred: pd.DataFrame, labels: pd.DataFrame, th: dict | None = None, n_b
             t = th if stage == "stage2" else th.get("stage1", th)
             r["at_rsna_thresholds"] = {m: multilabel_report(y, p, t["series"][m])["per_class"] for m in ("f1", "sens")}
         rep[stage] = r
-    # shortcut check: does the epidural score track skull fractures in scans WITHOUT an epidural bleed?
-    no_edh = labels.loc[ok["name"], "epidural"].values == 0
-    frac = labels.loc[ok["name"], "calvarial_fracture"].values[no_edh]
-    if 0 < frac.sum() < len(frac):
-        pe = ok["p_epidural"].values[no_edh]
-        rep["epidural_score_vs_fracture_without_edh"] = {
-            "auc": float(roc_auc_score(frac, pe)), "n_fracture": int(frac.sum()), "n": int(len(frac)),
-            "median_p_epidural_fracture": float(np.median(pe[frac == 1])),
-            "median_p_epidural_no_fracture": float(np.median(pe[frac == 0])),
-            "how_to_read": "AUC well above 0.5 = the epidural output fires on fractures/trauma signs without an "
-                           "epidural bleed (consistent with a shortcut)"}
+    rep["fracture_response"] = fracture_response(ok, labels)
     return rep
+
+
+def fracture_response(ok: pd.DataFrame, labels: pd.DataFrame) -> dict:
+    """Shortcut check: does a type's score rise with a calvarial fracture in scans that do NOT have
+    that bleed? AUC(score -> fracture) in two groups:
+      neg_for_type: scans without this bleed type (other bleeds allowed: fractures come with bleeds, so
+                    some rise is expected for every type),
+      no_bleed:     scans without any intracranial bleed (the cleanest test).
+    A type that rises far more than the others is using trauma signs rather than the bleed itself."""
+    from sklearn.metrics import roc_auc_score
+    lab = labels.loc[ok["name"]]
+    frac = lab["calvarial_fracture"].values
+    out = {}
+    for l in LABELS:
+        p = ok[f"p_{l}"].values
+        r = {}
+        for grp, m in (("neg_for_type", lab[l].values == 0), ("no_bleed", lab["any"].values == 0)):
+            f = frac[m]
+            if 0 < f.sum() < len(f):
+                r[grp] = {"auc": float(roc_auc_score(f, p[m])), "n_fracture": int(f.sum()), "n": int(len(f)),
+                          "median_p_fracture": float(np.median(p[m][f == 1])),
+                          "median_p_no_fracture": float(np.median(p[m][f == 0]))}
+        out[l] = r
+    return out
 
 
 def main(argv=None):

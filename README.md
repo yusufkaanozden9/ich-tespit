@@ -67,6 +67,28 @@ sensitivity" operating point (any ≥ 0.95, subtypes ≥ 0.80) is used by the de
 **Epidural is the weak class.** AUC 0.96 looks good, but AP is 0.25: only 0.4% of slices are epidural, and 54% of
 epidural slices are also called subdural. Both bleeds lie against the skull. The heatmap check below suggests why.
 
+## External validation: CQ500
+
+[CQ500](http://headctstudy.qure.ai/) is 491 head CTs from hospitals in New Delhi (Chilamkurthy et al., *Lancet* 2018).
+It comes from a different country, with different scanners and protocols, and the model never saw any of it.
+Each scan was read by 3 radiologists, and the majority vote is the label. One series per scan is used: soft-tissue
+kernel, slice thickness closest to 5 mm. The thresholds are the RSNA ones, **not re-tuned on CQ500**.
+489 of 491 scans were evaluated: one download was corrupt, and one scan has no usable axial series.
+
+| scan level (stage 1 + 2) | positive scans | AUC [95% CI] | RSNA test scan AUC | sensitivity / specificity (F1 thresholds) |
+|---|---|---|---|---|
+| any | 205 | 0.960 [0.941-0.976] | 0.981 | 0.937 / 0.835 |
+| epidural | 13 | 0.992 [0.983-0.998] | 0.944 | 0.692 / 0.985 |
+| intraparenchymal | 134 | 0.955 [0.927-0.975] | 0.980 | 0.784 / 0.963 |
+| intraventricular | 28 | 0.992 [0.985-0.997] | 0.991 | 0.929 / 0.963 |
+| subarachnoid | 60 | 0.969 [0.935-0.989] | 0.961 | 0.950 / 0.893 |
+| subdural | 53 | 0.967 [0.948-0.984] | 0.961 | 0.868 / 0.940 |
+
+- **The model transfers well.** Bleed-vs-no-bleed AUC drops from 0.981 to 0.960. For reference, the CQ500 paper reported 0.94 for its own model, which was trained on ~300k scans from the same hospital network. Training data and protocol differ, so this is context, not a head-to-head comparison.
+- **The thresholds transfer less well.** At the RSNA F1 threshold, "any" keeps 94% sensitivity, but specificity is 0.84: the model finds more false bleeds on these scanners. A site would need to re-check its operating point. That is normal for a medical model and is why the thresholds live in a separate file.
+- **Epidural looks excellent here (AUC 0.99), but with only 13 positive scans.** Scan-level detection of an epidural is easier than slice-level labelling, and the AP interval is wide (0.60-0.94).
+- **Shortcut check.** In scans without an epidural bleed, the epidural score separates scans with a skull fracture from those without one (AUC 0.82). Its median is 0.040 with a fracture vs 0.0015 without. This matches the heatmap finding: the epidural output reacts to trauma signs, not only to the bleed.
+
 ## What went wrong, and what I changed
 
 | Finding (v1) | Fix | Effect |

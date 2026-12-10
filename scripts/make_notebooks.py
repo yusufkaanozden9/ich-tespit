@@ -270,7 +270,11 @@ for t, auc in s2['auc'].items():
                  'özgüllük (yüksek duyarlılık eşiği)': round(sens[t]['specificity'], 3)})
 print(f"{r['n_scans']} tarama değerlendirildi, {r['n_failed']} başarısız")
 display(pd.DataFrame(rows))
-print('Epidural kısayol kontrolü:', json.dumps(r.get('epidural_score_vs_fracture_without_edh'), indent=1))
+# Kısayol kontrolü: o kanama tipi OLMAYAN taramalarda, tipin skoru kafatası kırığını ne kadar ayırt ediyor (AUC)?
+# no_bleed = hiç kanama olmayan taramalar (en temiz test). Bir tip diğerlerinden çok yüksekse travma işaretine bakıyor.
+fr = pd.DataFrame({t: {f'{g} {k}': v[g][k] for g in v for k in ('auc', 'n_fracture', 'median_p_fracture', 'median_p_no_fracture')}
+                   for t, v in r['fracture_response'].items()}).T
+print('Kırık tepkisi (kısayol kontrolü):'); display(fr.round(4))
 if r['failed']:
     print('Başarısız ilk 5:', r['failed'][:5])
 """),
