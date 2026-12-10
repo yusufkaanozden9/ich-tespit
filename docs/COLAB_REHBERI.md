@@ -47,3 +47,11 @@ Her adım Google Colab'da çalışır. Senin bilgisayarında hiçbir şey çalı
 | Eğitim çok yavaş (`img/s` < 60) | Runtime → Change runtime type'ta T4 GPU seçili mi kontrol et. |
 | `401 Unauthorized` | `HF_TOKEN` secret'ı eksik, yanlış ya da write yetkisi yok |
 | Disk doldu | Colab disk ~78 GB. Veri ~29 GB (parçalar açıldıkça silinir). Başka dosyaları sil. |
+
+
+## 4 · Dış doğrulama (CQ500)
+
+- `04_cq500_external` notebook'unu GitHub linkinden aç, T4 GPU seç ve Run all de.
+- 491 tarama tek tek indirilir, tahmin edilir ve silinir. Drive'a sadece `cq500_<sürüm>/predictions.csv` ve rapor yazılır.
+- Kopma olursa tekrar Run all de. Kaldığı taramadan devam eder.
+- `VERSION` hangi modelin kullanılacağını seçer (`v2` veya `v3`).

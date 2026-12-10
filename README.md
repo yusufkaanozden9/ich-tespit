@@ -109,6 +109,7 @@ pretty picture into a number, and it found a problem that the AUC hides.
 | `01_preprocess` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/01_preprocess.ipynb) | CPU | stream + preprocess + upload shards to your private HF dataset (once, a few hours) |
 | `02_train_stage1` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/02_train_stage1.ipynb) | T4 GPU | train the slice CNN (resumable) |
 | `03_stage2_eval_demo` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/03_stage2_eval_demo.ipynb) | T4 GPU | features → BiGRU → test report → Grad-CAM → model upload + Gradio demo (in Colab) |
+| `04_cq500_external` [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/yusufkaanozden9/ich-tespit/blob/main/notebooks/04_cq500_external.ipynb) | T4 GPU | external validation on CQ500 (491 scans from India, streamed one scan at a time) |
 
 You need a Hugging Face account and a write token stored in Colab Secrets as `HF_TOKEN`.
 A step-by-step guide in Turkish is in [`docs/COLAB_REHBERI.md`](docs/COLAB_REHBERI.md).
@@ -129,6 +130,7 @@ ich/
   decision.py    per-class thresholds, operating points, hierarchy rule
   calibration.py reliability, ECE, prior shift, cross-fitted Platt scaling
   report.py      full test report with patient-level bootstrap intervals
+  cq500.py       external validation on CQ500: series choice, resumable run, scan-level report
   xai.py         Grad-CAM faithfulness checks (region lift, randomization test) + example grid
   inference.py   DICOM loading, prediction, Grad-CAM / HiResCAM
 app/app.py       Gradio demo (run from notebook 3; ICH_SHARE=1 gives a public link)

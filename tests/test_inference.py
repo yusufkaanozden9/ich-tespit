@@ -8,7 +8,7 @@ from ich.model import SeqModel, SliceModel
 from tests.conftest import fake_ct
 
 
-def _write_dicoms(tmp_path, slices, zs):
+def _write_dicoms(tmp_path, slices, zs, extra=None):
     from pydicom.dataset import Dataset, FileMetaDataset
     from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
     paths = []
@@ -25,6 +25,8 @@ def _write_dicoms(tmp_path, slices, zs):
         ds.RescaleSlope = 1; ds.RescaleIntercept = -1024
         ds.ImagePositionPatient = [0, 0, z]; ds.InstanceNumber = k + 1
         ds.PixelData = arr.tobytes()
+        for k_, v_ in (extra or {}).items():
+            setattr(ds, k_, v_)
         p = tmp_path / f"f{k}.dcm"
         ds.save_as(p, enforce_file_format=True)
         paths.append(str(p))

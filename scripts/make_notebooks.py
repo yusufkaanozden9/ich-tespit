@@ -224,6 +224,58 @@ os.environ.update(ICH_STAGE1=f'{STAGE1_DIR}/best.pt', ICH_STAGE2=f'{STAGE2_DIR}/
 """),
 ]
 
+nb4 = [
+    md("""
+# 4 · Dış doğrulama: CQ500
+
+Model hiç görmediği bir veri setinde test edilir: Hindistan'daki hastanelerden **491 kafa BT** (CQ500,
+Chilamkurthy ve ark., *Lancet* 2018). Ülke, cihaz ve çekim protokolü RSNA'dan farklı. Etiketler tarama düzeyinde,
+3 radyoloğun okuması var. Burada çoğunluk (en az 2/3) kullanılır.
+
+* Lisans: CC BY-NC-SA 4.0 (ticari olmayan kullanım). Veri Drive'a kaydedilmez. Her tarama indirilir, tahmin edilir
+  ve silinir. Drive'a sadece tahmin tablosu yazılır.
+* Eşikler RSNA'dakiyle aynı, CQ500'de yeniden ayarlanmaz. Böylece "başka hastanede de aynı eşik çalışır mı" sorusu
+  dürüst cevaplanır.
+* Ek kontrol: epidural kanaması **olmayan** ama kafatası kırığı olan taramalarda epidural skoru yükseliyor mu?
+  Yükseliyorsa model epiduralde travma işaretlerine (kısayol) bakıyor demektir.
+* Çalışma zamanı: **T4 GPU**, ~1-1.5 saat (~29 GB indirme). Kopma olursa Run all: kaldığı taramadan devam eder.
+"""),
+    SETUP,
+    code("""
+# Hangi model? notebook 3'teki gibi: 'v2' (raporlanan), 'v3' (maskeli deney), '' (v1)
+VERSION = 'v2'
+STAGE1_DIR = f'{DRIVE_DIR}/stage1' + (f'_{VERSION}' if VERSION else '')
+STAGE2_DIR = f'{DRIVE_DIR}/stage2' + (f'_{VERSION}' if VERSION else '')
+CQ_OUT = f'{DRIVE_DIR}/cq500' + (f'_{VERSION}' if VERSION else '_v1')
+%pip install -q pylibjpeg pylibjpeg-libjpeg python-gdcm   # sıkıştırılmış DICOM'lar için
+print(STAGE1_DIR, STAGE2_DIR, '->', CQ_OUT)
+"""),
+    code("""
+!python -m ich.cq500 run --stage1 {STAGE1_DIR}/best.pt --stage2-dir {STAGE2_DIR} --out {CQ_OUT}
+"""),
+    code("""
+!python -m ich.cq500 report --out {CQ_OUT} --stage2-dir {STAGE2_DIR}
+import json, pandas as pd
+r = json.load(open(f'{CQ_OUT}/cq500_report.json'))
+rsna = json.load(open(f'{STAGE2_DIR}/test_report.json'))['stage2'].get('series_auc', {})
+s2 = r['stage2']; f1 = s2['at_rsna_thresholds']['f1']; sens = s2['at_rsna_thresholds']['sens']
+rows = []
+for t, auc in s2['auc'].items():
+    ci = s2.get('ci95', {}).get(f'auc_{t}')
+    rows.append({'tip': t, 'pozitif tarama': r['n_positive'][t], 'CQ500 AUC': round(auc, 3),
+                 'AUC %95 GA': f'[{ci[0]:.3f}-{ci[1]:.3f}]' if ci else '', 'RSNA test seri AUC': round(rsna.get(t, float('nan')), 3),
+                 'AP': round(s2['ap'][t], 3),
+                 'duyarlılık (F1 eşiği)': round(f1[t]['recall'], 3), 'özgüllük (F1 eşiği)': round(f1[t]['specificity'], 3),
+                 'duyarlılık (yüksek duyarlılık eşiği)': round(sens[t]['recall'], 3),
+                 'özgüllük (yüksek duyarlılık eşiği)': round(sens[t]['specificity'], 3)})
+print(f"{r['n_scans']} tarama değerlendirildi, {r['n_failed']} başarısız")
+display(pd.DataFrame(rows))
+print('Epidural kısayol kontrolü:', json.dumps(r.get('epidural_score_vs_fracture_without_edh'), indent=1))
+if r['failed']:
+    print('Başarısız ilk 5:', r['failed'][:5])
+"""),
+]
+
 
 def write(name, cells, gpu):
     nb = {"cells": cells, "nbformat": 4, "nbformat_minor": 5,
@@ -239,4 +291,5 @@ os.makedirs(OUT, exist_ok=True)
 write("01_preprocess.ipynb", nb1, gpu=False)
 write("02_train_stage1.ipynb", nb2, gpu=True)
 write("03_stage2_eval_demo.ipynb", nb3, gpu=True)
+write("04_cq500_external.ipynb", nb4, gpu=True)
 print("ok")
