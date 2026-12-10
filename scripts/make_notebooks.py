@@ -122,9 +122,9 @@ nb3 = [
 """),
     SETUP,
     code("""
-# Hangi model? İlk eğitim: stage1 / stage2. Yeni aşama-1 denemesi (T6) için örn. 'stage1_v2' / 'stage2_v2'.
-STAGE1_DIR = f'{DRIVE_DIR}/stage1'
-STAGE2_DIR = f'{DRIVE_DIR}/stage2'
+# Hangi model? v2 (T6) val'de daha iyi çıktı: stage1_v2 / stage2_v2. İlk eğitime dönmek için: stage1 / stage2.
+STAGE1_DIR = f'{DRIVE_DIR}/stage1_v2'
+STAGE2_DIR = f'{DRIVE_DIR}/stage2_v2'
 REUSE_STAGE2 = True   # seq_best.pt varsa yeniden eğitme, sadece eşik/kalibrasyon/rapor
 os.makedirs(STAGE2_DIR, exist_ok=True)
 """),
