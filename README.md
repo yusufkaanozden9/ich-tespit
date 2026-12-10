@@ -84,7 +84,7 @@ kernel, slice thickness closest to 5 mm. The thresholds are the RSNA ones, **not
 | subarachnoid | 60 | 0.969 [0.935-0.989] | 0.961 | 0.950 / 0.893 |
 | subdural | 53 | 0.967 [0.948-0.984] | 0.961 | 0.868 / 0.940 |
 
-- **The model transfers well.** Bleed-vs-no-bleed AUC drops from 0.981 to 0.960. For reference, the CQ500 paper reported 0.94 for its own model, which was trained on ~300k scans from the same hospital network. Training data and protocol differ, so this is context, not a head-to-head comparison.
+- **The model transfers well.** Bleed-vs-no-bleed AUC drops from 0.981 to 0.960. For reference, the CQ500 paper reported 0.94 for its own model, which was trained on ~300k head CTs from Indian hospitals. Training data and protocol differ, so this is context, not a head-to-head comparison.
 - **The thresholds transfer less well.** At the RSNA F1 threshold, "any" keeps 94% sensitivity, but specificity is 0.84: the model finds more false bleeds on these scanners. A site would need to re-check its operating point. That is normal for a medical model and is why the thresholds live in a separate file.
 - **Epidural looks excellent here (AUC 0.99), but with only 13 positive scans.** Scan-level detection of an epidural is easier than slice-level labelling, and the AP interval is wide (0.60-0.94).
 - **Shortcut check.** In scans without an epidural bleed, the epidural score separates scans with a skull fracture from those without one (AUC 0.82). Its median is 0.040 with a fracture vs 0.0015 without. This matches the heatmap finding: the epidural output reacts to trauma signs, not only to the bleed.
