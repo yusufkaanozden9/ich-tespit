@@ -196,17 +196,22 @@ for name in ('xai', 'xai_mid'):
 """),
     code("""
 # Modeli Hugging Face'e yükle (ÖZEL model reposu; herkese açmak senin kararın)
-from huggingface_hub import HfApi
-api = HfApi()
-MODEL_REPO = f'{HF_USER}/ich-detector'
-api.create_repo(MODEL_REPO, private=True, exist_ok=True)
-files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
-         ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png',
-          'xai/xai_report.json', 'xai/example_grid.png')]
-for f in files:
-    if os.path.exists(f):
-        api.upload_file(path_or_fileobj=f, path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)
-print('Model:', f'https://huggingface.co/{MODEL_REPO}')
+# Sadece rapordaki model yüklenir: deney sürümleri (v3) HF'deki modelin üstüne yazılmaz.
+REPORTED = 'v2'
+if VERSION != REPORTED:
+    print(f'VERSION={VERSION!r} rapordaki model değil ({REPORTED!r}): HF yüklemesi atlandı')
+else:
+    from huggingface_hub import HfApi
+    api = HfApi()
+    MODEL_REPO = f'{HF_USER}/ich-detector'
+    api.create_repo(MODEL_REPO, private=True, exist_ok=True)
+    files = [f'{STAGE1_DIR}/best.pt'] + [f'{STAGE2_DIR}/{f}' for f in
+             ('seq_best.pt', 'thresholds.json', 'calibration.json', 'test_report.json', 'reliability_test.png',
+              'xai/xai_report.json', 'xai/example_grid.png')]
+    for f in files:
+        if os.path.exists(f):
+            api.upload_file(path_or_fileobj=f, path_in_repo=os.path.basename(f), repo_id=MODEL_REPO)
+    print('Model:', f'https://huggingface.co/{MODEL_REPO}')
 """),
     md("""
 ## Demo (Colab içinde, ücretsiz)
